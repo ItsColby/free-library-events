@@ -35,6 +35,37 @@ class LibraryCalendarItem:
     url: str
 
 
+_MEMO_LIMIT = 8
+# Keyed by snapshot identity plus the three config inputs. Each value keeps the
+# events tuple alive, so an id() match is always the same object. A refresh
+# swaps the tuple, which changes the key.
+_memo: dict[
+    tuple[int, date, str, int],
+    tuple[tuple[Event, ...], tuple[LibraryCalendarItem, ...]],
+] = {}
+
+
+def cached_calendar_items(
+    events: tuple[Event, ...], config: Mapping[str, object]
+) -> tuple[LibraryCalendarItem, ...]:
+    """Return build_calendar_items(), classifying each snapshot only once."""
+
+    key = (
+        id(events),
+        date.fromisoformat(str(config[CONF_BIRTH_DATE])),
+        str(config[CONF_FILTER_MODE]),
+        int(str(config[CONF_CALENDAR_DURATION])),
+    )
+    hit = _memo.get(key)
+    if hit is not None and hit[0] is events:
+        return hit[1]
+    items = build_calendar_items(events, config)
+    if len(_memo) >= _MEMO_LIMIT:
+        del _memo[next(iter(_memo))]
+    _memo[key] = (events, items)
+    return items
+
+
 def build_calendar_items(
     events: Iterable[Event], config: Mapping[str, object]
 ) -> tuple[LibraryCalendarItem, ...]:

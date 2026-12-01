@@ -100,6 +100,7 @@ from custom_components.free_library_events.email_images import (
     StoredImageBundle,
     store_downloaded_images,
 )
+from custom_components.free_library_events.matching import classify_event
 from custom_components.free_library_events.model import (
     BRANCHES,
     DescriptionLink,
@@ -2263,6 +2264,28 @@ async def test_calendar_overlaps_the_second_repeated_hour(
         refresh_seconds=3600,
     )
     assert "DTSTART:20261101T053000Z\r\nDTEND:20261101T063000Z\r\n" in webcal
+
+
+def test_calendar_classifies_each_snapshot_once(
+    selection_calendar: LibraryCalendar,
+) -> None:
+    events = selection_calendar.coordinator.data.events
+    with patch(
+        "custom_components.free_library_events.calendar_data.classify_event",
+        wraps=classify_event,
+    ) as classify:
+        first = selection_calendar._calendar_items()
+        assert selection_calendar._calendar_items() is first
+        assert classify.call_count == len(events)
+
+        selection_calendar._entry.data = selection_calendar._entry.data | {
+            CONF_CALENDAR_DURATION: 45
+        }
+        assert selection_calendar._calendar_items() is not first
+        assert classify.call_count == 2 * len(events)
+
+        selection_calendar.coordinator.data = types.SimpleNamespace(events=events[:2])
+        assert len(selection_calendar._calendar_items()) == 2
 
 
 async def test_calendar_handles_missing_snapshot(

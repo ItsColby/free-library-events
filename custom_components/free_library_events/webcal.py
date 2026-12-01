@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
-from .calendar_data import LibraryCalendarItem, build_calendar_items
+from .calendar_data import LibraryCalendarItem, cached_calendar_items
 from .config import entry_config
 from .const import (
     CONF_PUBLISH_WEBCAL,
@@ -135,7 +135,7 @@ def _calendar_response(request: web.Request, token: str) -> web.Response:
         _as_utc_second(entry.modified_at),
     )
     body = render_icalendar(
-        build_calendar_items(coordinator.data.events, config),
+        cached_calendar_items(coordinator.data.events, config),
         fetched_at=last_modified,
         refresh_seconds=int(config[CONF_SCAN_INTERVAL]),
         calendar_name=str(config[CONF_WEBCAL_NAME]),

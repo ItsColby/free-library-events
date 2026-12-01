@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .calendar_data import LibraryCalendarItem, build_calendar_items
+from .calendar_data import LibraryCalendarItem, cached_calendar_items
 from .config import entry_config
 from .const import DOMAIN
 from .coordinator import LibraryDataCoordinator
@@ -69,7 +69,7 @@ class LibraryCalendar(CoordinatorEntity[LibraryDataCoordinator], CalendarEntity)
 
     def _calendar_items(self) -> tuple[LibraryCalendarItem, ...]:
         source_events = self.coordinator.data.events if self.coordinator.data else ()
-        return build_calendar_items(source_events, self._config)
+        return cached_calendar_items(source_events, self._config)
 
     @property
     def event(self) -> CalendarEvent | None:
