@@ -1331,8 +1331,8 @@ async def test_stalled_type_expansions_end_by_the_total_deadline(
         async_fetch_feed=AsyncMock(side_effect=fetch_feed),
         async_expand_feed=AsyncMock(side_effect=expand_feed),
     )
-    # A minor has five source categories per branch, so four branches select the
-    # full 12 expansions.
+    # A minor has several source categories per branch, so all branches select
+    # the full MAX_TYPE_EXPANSIONS_PER_REFRESH expansions.
     branches = tuple(BRANCHES.values())
     coordinator = LibraryDataCoordinator(
         hass,
@@ -1354,13 +1354,16 @@ async def test_stalled_type_expansions_end_by_the_total_deadline(
     ):
         data = await coordinator._async_update_data()
 
-    assert client.async_expand_feed.await_count < MAX_TYPE_EXPANSIONS_PER_REFRESH
+    load_note = "real-time bound; rerun alone"
+    assert client.async_expand_feed.await_count < MAX_TYPE_EXPANSIONS_PER_REFRESH, (
+        load_note
+    )
     timed_out = [
         status
         for status in data.source_statuses.values()
         if status.type_shard_failures == (SOURCE_ERROR_EXPANSION_TIMEOUT,)
     ]
-    assert len(timed_out) == MAX_TYPE_EXPANSIONS_PER_REFRESH
+    assert len(timed_out) == MAX_TYPE_EXPANSIONS_PER_REFRESH, load_note
 
 
 async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
@@ -1387,7 +1390,7 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
         async_fetch_feed=AsyncMock(side_effect=fetch_feed),
         async_expand_feed=AsyncMock(side_effect=expand_feed),
     )
-    branches = tuple(list(BRANCHES.values())[:6])
+    branches = tuple(BRANCHES.values())
     coordinator = LibraryDataCoordinator(
         hass,
         _entry(),
@@ -1410,10 +1413,11 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
     ):
         data = await coordinator._async_update_data()
 
-    assert client.async_expand_feed.await_count == len(branches)
+    load_note = "real-time bound; rerun alone"
+    assert client.async_expand_feed.await_count == len(branches), load_note
     assert [status.type_shard_failures for status in data.source_statuses.values()] == [
         ()
-    ] * len(branches)
+    ] * len(branches), load_note
 
 
 async def test_client_propagates_type_shard_cancellation() -> None:
