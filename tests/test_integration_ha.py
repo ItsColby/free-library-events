@@ -3065,7 +3065,9 @@ async def test_status_separates_a_healthy_supplemental_limit_from_partial_failur
         response["metadata"]["expanded_capped_sources"]
         == status.attributes["expanded_capped_sources"]
     )
-    assert "later broadly inclusive events may be missing" not in response["message"]
+    # The message carries only the shared source note, never warning text, so a
+    # healthy limit counted as a failure would surface as this note.
+    assert "Some feed requests failed" not in response["message"]
 
 
 async def test_digest_discloses_an_operational_supplemental_failure(
