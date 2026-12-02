@@ -82,7 +82,7 @@ addopts = "-p no:respx"
 [dependency-groups]
 dev = ["pre-commit==4.6.2"]
 ha-current = [
-  "homeassistant==2026.11.1",
-  "pytest-homeassistant==2026.11.1",
+  "homeassistant==2026.11.3",
+  "pytest-homeassistant==2026.11.3",
   "mypy==2.3.0",
 ]
