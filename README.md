@@ -6,7 +6,7 @@ Matching runs locally against published age ranges, categories, and descriptions
 
 ## Is this integration for you?
 
-You need Home Assistant **2026.11.1 or newer** and internet access to the library's public feeds. No library account or API key is required. One integration entry supports one person, from infancy through adulthood, and any selection of these branches:
+You need Home Assistant **2026.11.3 or newer** and internet access to the library's public feeds. No library account or API key is required. One integration entry supports one person, from infancy through adulthood, and any selection of these branches:
 
 | Branch | Official calendar |
 | --- | --- |
