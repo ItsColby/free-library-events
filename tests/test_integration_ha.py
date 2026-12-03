@@ -1989,9 +1989,8 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
     assert len(ha_items) == 1
     assert ha_items[0].description == expected_description
     assert ha_items[0].location == expected_location
-    assert (
-        ha_items[0].uid
-        == ("https://example.test/events/family-storytime:IND:2026-07-22:10:30:00")
+    assert ha_items[0].uid == (
+        "https://example.test/events/family-storytime:IND:2026-07-22:10:30:00"
     )
     assert unfolded.count("BEGIN:VEVENT\r\n") == 1
     assert (

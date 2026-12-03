@@ -227,7 +227,9 @@ class _HTMLTextExtractor(HTMLParser):
         elif tag in {"p", "li", "div"}:
             self.parts.append("\n\n")
         if tag == "a":
-            self._link_url = _safe_http_url(dict(attrs).get("href") or "", self.base_url)
+            self._link_url = _safe_http_url(
+                dict(attrs).get("href") or "", self.base_url
+            )
             self._link_parts = []
 
     def handle_endtag(self, tag: str) -> None:

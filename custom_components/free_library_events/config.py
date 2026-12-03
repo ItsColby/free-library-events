@@ -55,10 +55,12 @@ def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
     if CONF_BRANCHES not in values:
         raise ValueError("branch_required")
     raw_codes = values[CONF_BRANCHES]
-    if not isinstance(raw_codes, (list, tuple, set)):
-        raise ValueError("invalid_branches")
-    requested = {str(code) for code in raw_codes}
-    if requested - BRANCHES.keys():
+    requested = (
+        {str(code) for code in raw_codes}
+        if isinstance(raw_codes, (list, tuple, set))
+        else None
+    )
+    if requested is None or requested - BRANCHES.keys():
         raise ValueError("invalid_branches")
     branch_codes = [code for code in BRANCHES if code in requested]
     if birth_date > dt_util.now().date():
