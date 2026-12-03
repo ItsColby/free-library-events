@@ -107,7 +107,7 @@ A failed render stops the send. Partial digests are sent with their coverage war
        and not digest.metadata.source_warnings }}
 ```
 
-That condition permits healthy supplemental feed limits. Also require `not digest.metadata.supplemental_age_limitations` to suppress those digests. These conditions use the [digest week's coverage](#check-coverage-and-recover) and cannot prove the publisher listed every event.
+That condition permits healthy supplemental feed limits. Also require `not digest.metadata.supplemental_age_limitations` to suppress those digests. These conditions use the [digest week's coverage](#check-coverage-and-recover) and cannot prove the publisher listed every event. Gate a Tuesday-through-Sunday run on this metadata rather than the **Status** sensor, because that run covers the following week.
 
 For a plain-text notification, send `digest.subject` as `title` and `digest.message` as `message` through your notification action. HTML support varies by notification integration.
 

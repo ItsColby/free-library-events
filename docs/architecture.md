@@ -69,7 +69,7 @@ Explicit numeric ranges joined directly by `or`, such as “ages 3 to 5 or ages 
 
 The immutable `LibraryData` snapshot contains merged events, branch counts, source statuses and errors, and `fetched_at`. Its nested mappings are detached and read-only. `RefreshAttempt` separately records the latest completed base-source attempt, including counts, sanitized error categories, and expedited-retry status. Refresh, attempt, image-expiry, and HTTP/calendar modification timestamps use UTC.
 
-The status entity keeps an immutable projection for property reads. It rebuilds on coordinator updates, consecutive failed-attempt notifications, local Monday midnight, and a Home Assistant timezone change. It writes state only when the projection changes and removes its scheduled callback when unloaded. Cached re-evaluation avoids source requests and keeps the week current during an outage.
+The status entity keeps an immutable projection for property reads. It rebuilds on coordinator updates, consecutive failed-attempt notifications, local Monday midnight, and a Home Assistant timezone change. It writes state only when the projection changes and removes its scheduled callback when unloaded. Cached re-evaluation avoids source requests and keeps the week current during an outage. The status checks the week in progress rather than the next digest week: a capped feed often cannot prove the following Sunday until late in the week, so judging that week from Tuesday on would report routine publisher lag as a coverage problem.
 
 The [Home Assistant calendar](../custom_components/free_library_events/calendar.py) and [WebCal](../custom_components/free_library_events/webcal.py) share [`build_calendar_items`](../custom_components/free_library_events/calendar_data.py) for cached, active matches. Put shared calendar formatting there. The native calendar selects the current or next event and events overlapping a query. A Sunday event ending on Monday belongs to the digest week ending on Sunday and can overlap a Monday calendar query.
 
@@ -109,7 +109,7 @@ The serializer uses deterministic RFC 5545 content, escaped text, CRLF line endi
 
 Entry data holds the profile, and entry options hold behavior and subscription settings. [`normalize_profile` and `normalize_options`](../custom_components/free_library_events/config.py) validate both UI and runtime reads. Updates preserve unknown stored fields where supported. The WebCal token stays in options and is excluded from effective runtime config.
 
-Entry version 1 requires the current minor version. For older shapes (per-branch booleans or combined settings), install a release that migrates them before upgrading.
+Entry version 1 requires the current minor version, and older releases reject newer entries rather than rewriting them. For older shapes (per-branch booleans or combined settings), install a release that migrates them before upgrading.
 
 The config entry unique ID is `free_library_events`, the service-device identity is `(free_library_events, free_library_events)`, and entity unique IDs are `free_library_events_calendar`, `free_library_events_status`, and `free_library_events_refresh`. Home Assistant users may rename their visible entity IDs.
 
