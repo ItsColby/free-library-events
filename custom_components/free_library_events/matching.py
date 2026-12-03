@@ -52,6 +52,10 @@ UNDER_AGE_RE = re.compile(
     r"(?P<unit>months?|mos?|years?|yrs?)?\b",
     re.IGNORECASE,
 )
+_MINIMUM_AGE_LEAD_RE = re.compile(
+    r"\b(?:no|not|without)\s+(?:(?:children|kids|babies|toddlers|people)\s+)?$",
+    re.IGNORECASE,
+)
 
 
 def _is_month_unit(unit: str | None) -> bool:
@@ -141,6 +145,11 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
             continue
         upper_value = int(match.group("value"))
         upper = _to_months(upper_value, upper_unit)
+        if _MINIMUM_AGE_LEAD_RE.search(text, 0, match.start()):
+            # "No children under 12" states a minimum age, not an upper limit.
+            if child_months < upper:
+                return "exclude"
+            continue
         if child_months < upper:
             if _is_broad_years_only_upper_limit(upper_value, upper_unit, child_months):
                 return "broad"

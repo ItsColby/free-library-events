@@ -1387,6 +1387,43 @@ class DigestTests(unittest.TestCase):
             payload["message"],
         )
 
+    def test_parser_ignores_anchors_without_a_destination(self) -> None:
+        item = {
+            "title": "07/25/26: Family Storytime - Charles Santore Library",
+            "description": (
+                'Read the <a href="/programs/literacy">guide</a>. <a>Register</a>'
+            ),
+            "date": "07/25/26",
+            "time": "11:00 A.M.",
+            "branch": "Charles Santore Library",
+            "link": "",
+            "image_url": "",
+        }
+
+        events, _source_count = model.parse_feed(
+            rss([item]), model.BRANCHES["SWK"], "Toddler"
+        )
+
+        self.assertEqual(len(events[0].description_links), 1)
+        self.assertNotIn(">Register</a>", events[0].description_html)
+
+    def test_explicit_minimum_age_is_not_read_as_a_maximum(self) -> None:
+        event = model.Event(
+            title="Chess Club",
+            event_date=date(2026, 7, 25),
+            start_time=time(10, 30),
+            description="No children under 12 years old.",
+            link="https://example.test/events/minimum-age",
+            image_url="",
+            branch=model.BRANCHES["CEN"],
+            age_categories=("School Age",),
+        )
+
+        self.assertEqual(
+            matching.classify_event(event, date(2016, 7, 25)),
+            "exclude",
+        )
+
     def test_parser_preserves_safe_description_links_and_explicit_room(self) -> None:
         item = {
             "title": "07/25/26: Family Storytime with AAC - Charles Santore Library",
