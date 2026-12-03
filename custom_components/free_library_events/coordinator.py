@@ -50,7 +50,10 @@ MAX_TYPE_EXPANSIONS_PER_REFRESH = 12
 # A second expansion fills spare HTTP slots in the first one's final round.
 MAX_CONCURRENT_TYPE_EXPANSIONS = 2
 TYPE_EXPANSION_TIMEOUT_SECONDS = 90
-# Leave time for base feed requests within the shared refresh wait.
+# Leave time for base feed requests within the shared refresh wait. Each
+# expansion's timeout starts once it holds a slot, and the base phase plus
+# TOTAL_TYPE_EXPANSION_TIMEOUT_SECONDS must stay under
+# REQUEST_REFRESH_TIMEOUT_SECONDS.
 TOTAL_TYPE_EXPANSION_TIMEOUT_SECONDS = 300
 MAX_TYPE_FAILURE_EXAMPLES = 3
 EXPEDITED_RETRY_SECONDS = 5 * 60

@@ -17,7 +17,7 @@ flowchart TD
     Digest --> Delivery[Caller-owned delivery]
 ```
 
-The coordinator lives in `ConfigEntry.runtime_data`. Entry setup refreshes the sources before adding platforms and attempts to unload acquired platforms if platform setup fails or is cancelled. The globally registered response-only [`free_library_events.render_digest`](usage.md#interpret-the-response) action and HTTP route can outlive an entry. Their handlers require a loaded runtime.
+The coordinator lives in `ConfigEntry.runtime_data`. Entry setup refreshes the sources before adding platforms and attempts to unload acquired platforms if platform setup fails or is cancelled. The globally registered response-only [`free_library_events.render_digest`](usage.md#interpret-the-response) action and HTTP route can outlive an entry. Their handlers require a loaded runtime. The integration reads official feeds only and does not scrape event detail pages.
 
 See [tests by contract](development.md#start-with-the-affected-contract).
 
