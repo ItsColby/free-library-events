@@ -23,9 +23,9 @@ from .model import (
     Branch,
     Event,
     FitRank,
-    _event_merge_priority,
     event_identity,
     event_is_active,
+    event_merge_priority,
     merge_events,
     next_week_start,
     normalize_child_name,
@@ -63,7 +63,7 @@ def select_digest_events(
             rank_order[item[1]],
             item[0].branch.name,
             item[0].title,
-            _event_merge_priority(item[0]),
+            event_merge_priority(item[0]),
         )
     )
     return weekly_events, [event for event, _ in included]

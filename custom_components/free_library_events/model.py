@@ -919,7 +919,7 @@ def merge_events(events: Sequence[Event]) -> list[Event]:
     """Deduplicate events with one order-independent effective-row rule."""
 
     merged: dict[str, Event] = {}
-    for event in sorted(events, key=_event_merge_priority):
+    for event in sorted(events, key=event_merge_priority):
         key = event_identity(event)
         if existing := merged.get(key):
             age_categories = tuple(
@@ -959,7 +959,7 @@ def merge_events(events: Sequence[Event]) -> list[Event]:
     return list(merged.values())
 
 
-def _event_merge_priority(event: Event) -> tuple[bool, int, int, int, int, str]:
+def event_merge_priority(event: Event) -> tuple[bool, int, int, int, int, str]:
     """Return deterministic source precedence for one duplicate occurrence.
 
     An inactive publisher title wins so a cancellation cannot be hidden by an
