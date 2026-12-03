@@ -1,52 +1,30 @@
 # Changing and validating the integration
 
-A contribution needs evidence for the behavior it changes and for the environment
-in which that behavior runs. This guide explains how to choose that evidence,
-and reproduce it locally. For the data model and runtime
-boundaries, read [Architecture](architecture.md); for caller behavior and examples,
-read the [user guide](usage.md).
+See the [architecture](architecture.md) for runtime boundaries and the [user guide](usage.md) for caller contracts and examples.
 
 ## Validation
 
-The [Validate workflow](../.github/workflows/validate.yaml) defines the CI jobs
-and the **Release gate** that requires them,
-[`.pre-commit-config.yaml`](../.pre-commit-config.yaml) the static hooks, and
-[`.github/dependabot.yml`](../.github/dependabot.yml) the dependency update
-policy. The [Dependabot auto-merge workflow](../.github/workflows/dependabot-auto-merge.yaml)
-merges its Actions and pre-commit updates once required checks pass.
+The [Validate workflow](../.github/workflows/validate.yaml) defines the **Release gate**, including the [pre-push checks](../.pre-commit-config.yaml). [Upcoming Core](../.github/workflows/upcoming-core.yaml) is advisory and omits Hassfest and HACS because neither takes a Core version. [Dependabot auto-merge](../.github/workflows/dependabot-auto-merge.yaml) defines which updates can merge after required checks pass.
 
-The advisory [Upcoming Core workflow](../.github/workflows/upcoming-core.yaml)
-tests newer Core and harness releases, is not part of the Release gate and never
-blocks a pull request; its header explains the lane, and it omits Hassfest and
-HACS because they do not take a Core version.
+Use public synthetic test inputs. Keep household recipients, profiles, subscription tokens, deployment routes, and operational records outside the repository. Review outgoing changes and release assets for private data and run the [Gitleaks history scan](#run-the-checks-locally).
 
 ## Start with the affected contract
 
-| Change | Implementation and evidence to inspect together |
+| Contract | Tests |
 | --- | --- |
-| Settings or entry lifecycle | `config.py`, `config_flow.py`, `__init__.py`; config-flow, migration, reload, and unload cases in `test_integration_ha.py` |
-| RSS requests, taxonomy, or source coverage | `api.py`, `coordinator.py`; `test_acquisition_ha.py` |
-| Parsing, matching, deduplication, or email presentation | `model.py`, `matching.py`, `email_render.py`, `digest.py`; `test_digest.py`, plus HA action tests for response orchestration |
-| Calendar or subscription behavior | `calendar_data.py`, `calendar.py`, `webcal.py`; native calendar and HTTP cases in `test_integration_ha.py` |
-| Image download, attachment, or cleanup behavior | `email_images.py`, `__init__.py`; `test_email_images.py` and digest-action cases in `test_integration_ha.py` |
-| Help text or public metadata | `translations/en.json` (owns all user-facing text, including action and field names and descriptions), `services.yaml` (fields, defaults and selectors only), `icons.json`, `manifest.json`, `hacs.json`; `test_metadata.py` and affected flow/render tests |
-| Validation itself | `.github/workflows/validate.yaml`, `.pre-commit-config.yaml`, `.gitleaks.toml`, and `pyproject.toml` (including its `dev` and `ha-current` dependency groups) |
+| RSS acquisition, taxonomy, coverage, retry, and diagnostics | [test_acquisition_ha.py](../tests/test_acquisition_ha.py) |
+| Config flows, entry compatibility and lifecycle, status, manual recovery, diagnostics, both calendars, and digest actions including image attachments | [test_integration_ha.py](../tests/test_integration_ha.py) |
+| Parsing, matching, identity, rendering, and digest response | [test_digest.py](../tests/test_digest.py) |
+| Image download, attachment, and cleanup | [test_email_images.py](../tests/test_email_images.py) |
+| Public metadata, UI text, and the support floor in the Core test pin, [`hacs.json`](../hacs.json), and [README](../README.md) | [test_metadata.py](../tests/test_metadata.py) and the flow and render tests above |
 
-Python modules are under `custom_components/free_library_events/`; tests are
-under `tests/`. Keep identity, settings storage, action-response fields, and their
-consumers aligned. A changed schema or unique ID needs a migration or explicit
-compatibility decision, not just updated descriptions. Use public synthetic test
-inputs. Household recipients, profiles, subscription tokens, deployment routes,
-and operational records belong outside this repository.
+[`translations/en.json`](../custom_components/free_library_events/translations/en.json) owns UI text, including action and field labels and descriptions. [`services.yaml`](../custom_components/free_library_events/services.yaml) owns fields, defaults, and selectors.
 
-To support another branch, extend the public registry in `model.py` and verify
-that its feeds parse correctly. Include deterministic coverage for the addition
-and update the supported-branch documentation before treating it as supported.
+Keep identity, settings, action-response fields, and their consumers aligned. A changed schema or unique ID needs a migration or explicit compatibility decision.
+
+To support another branch, extend the [public registry](../custom_components/free_library_events/model.py), verify its feeds, add deterministic parsing coverage, and update the [branch table](../README.md#is-this-integration-for-you).
 
 ## Run the checks locally
-
-Install the pinned pre-commit from the `dev` dependency group, as CI does, and
-run the static checks before pushing:
 
 ```bash
 python -m pip install --group dev
@@ -54,13 +32,8 @@ pre-commit install
 pre-commit run --all-files
 ```
 
-Formatting, lint, and strict typing policy live in
-[`pyproject.toml`](../pyproject.toml).
-
-The Home Assistant tests need Linux (or WSL) and Python 3.14. The `ha-current`
-[dependency group](../pyproject.toml) pins Core, the test harness and mypy
-together; installing only the harness does not establish the intended Core
-version.
+Use Linux or WSL with Python 3.14 and install the entire `ha-current`
+[dependency group](../pyproject.toml) to keep Core, the harness, and mypy aligned.
 
 ```bash
 python3.14 -m venv .venv
@@ -71,29 +44,8 @@ python -m mypy
 python -m pytest tests
 ```
 
-Name individual test modules while iterating. Hassfest and HACS run only in CI.
-
-For documentation changes, validate claims against their source owners, check
-links and examples, and run metadata or behavior tests affected by the wording.
-For runtime work, exercise the changed success/failure paths.
-
-The supported Core is pinned in the `ha-current` [dependency group](../pyproject.toml)
-and is also the minimum in [`hacs.json`](../hacs.json); keep them equal when support
-changes. The exact pin is evidence for that Core version, not an assurance about
-every newer one.
-
-Gitleaks uses its default credential rules plus the repository's
-[`.gitleaks.toml`](../.gitleaks.toml) rules for private paths, addresses,
-hostnames, and non-example email addresses. It does not inspect ignored files
-or release assets; a passing result is not a universal proof that no private
-information exists. Review the actual outgoing content as well.
+While iterating, run affected success and failure cases and verify changed documentation claims, links, and examples.
 
 ## Prepare a release
 
-Releases are immutable [GitHub Releases](https://github.com/ItsColby/free-library-events/releases)
-whose tag matches the manifest version. Before every release, compare the
-publisher's RSS builder age/type options with the local taxonomy, including when
-local acquisition code has not changed. Inspect the builder through a browser
-when its access challenge requires one; it is a release-time source review, not
-a runtime polling dependency, and the acquisition boundary remains the RSS
-endpoint.
+Publish immutable [GitHub Releases](https://github.com/ItsColby/free-library-events/releases) with tags matching the manifest version. For every release, compare the RSS builder's age and type options with the local taxonomy, using a browser if the builder challenges access.
