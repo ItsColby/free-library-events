@@ -238,7 +238,6 @@ async def test_first_nonretryable_failure_consumes_streak_retry_opportunity(
             raise LibraryApiError(SOURCE_ERROR_REQUEST_FAILED, retryable=True)
         return BranchFeed(
             events=(),
-            age_category=age_category,
             source_count=0,
             parsed_count=0,
             last_event_date=None,
@@ -372,7 +371,7 @@ async def test_cancelled_refresh_releases_its_waiter_and_allows_retry(
         assert coordinator.last_update_success is False
 
         coordinator._client.async_fetch_feed.side_effect = (
-            lambda _branch, age_category: empty_feed(age_category)
+            lambda _branch, _age_category: empty_feed()
         )
         await coordinator.async_request_refresh_and_wait()
         assert coordinator.last_update_success is True
@@ -449,7 +448,6 @@ def _entry(overrides: dict[str, object] | None = None) -> MockConfigEntry:
 def test_feed_coverage_requires_evidence_past_a_capped_date() -> None:
     complete_short_feed = BranchFeed(
         events=(),
-        age_category="Baby",
         source_count=9,
         parsed_count=9,
         last_event_date=date(2026, 7, 20),
@@ -457,7 +455,6 @@ def test_feed_coverage_requires_evidence_past_a_capped_date() -> None:
     )
     ambiguous_capped_feed = BranchFeed(
         events=(),
-        age_category="Toddler",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 26),
@@ -465,7 +462,6 @@ def test_feed_coverage_requires_evidence_past_a_capped_date() -> None:
     )
     proven_capped_feed = BranchFeed(
         events=(),
-        age_category="Toddler",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 27),
@@ -480,7 +476,6 @@ def test_feed_coverage_requires_evidence_past_a_capped_date() -> None:
 def test_feed_above_observed_limit_is_still_eligible_for_expansion() -> None:
     feed = BranchFeed(
         events=(),
-        age_category="Toddler",
         source_count=11,
         parsed_count=11,
         last_event_date=date(2026, 7, 24),
@@ -522,14 +517,13 @@ async def test_client_expands_only_an_unresolved_capped_feed() -> None:
     )
     base_feed = BranchFeed(
         events=base_events,
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 24),
         ordered=True,
     )
 
-    async def fetch_single(_branch, age_category, event_type=None):
+    async def fetch_single(_branch, _age_category, event_type=None):
         if event_type is None:
             return base_feed
         index = OFFICIAL_EVENT_TYPES.index(event_type)
@@ -538,7 +532,6 @@ async def test_client_expands_only_an_unresolved_capped_feed() -> None:
             events += (recovered_event,)
         return BranchFeed(
             events=events,
-            age_category=age_category,
             source_count=len(events),
             parsed_count=len(events),
             last_event_date=max(event.event_date for event in events),
@@ -577,14 +570,13 @@ async def test_client_keeps_recovered_rows_but_discloses_safe_shard_failures() -
     )
     base_feed = BranchFeed(
         events=(event,),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=event.event_date,
         ordered=True,
     )
 
-    async def fetch_single(_branch, age_category, event_type=None):
+    async def fetch_single(_branch, _age_category, event_type=None):
         if event_type is None:
             return base_feed
         if event_type == OFFICIAL_EVENT_TYPES[0]:
@@ -593,7 +585,6 @@ async def test_client_keeps_recovered_rows_but_discloses_safe_shard_failures() -
             return object()
         return BranchFeed(
             events=(event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=event.event_date,
@@ -630,18 +621,16 @@ async def test_client_records_a_successful_capped_type_shard_blocker() -> None:
     )
     base_feed = BranchFeed(
         events=(base_event,),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=base_event.event_date,
         ordered=True,
     )
 
-    async def fetch_single(_branch, age_category, event_type=None):
+    async def fetch_single(_branch, _age_category, event_type=None):
         if event_type == "Community Events":
             return BranchFeed(
                 events=(base_event,),
-                age_category=age_category,
                 source_count=10,
                 parsed_count=10,
                 last_event_date=date(2026, 7, 25),
@@ -649,7 +638,6 @@ async def test_client_records_a_successful_capped_type_shard_blocker() -> None:
             )
         return BranchFeed(
             events=(base_event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=base_event.event_date,
@@ -718,7 +706,6 @@ async def test_capped_type_shards_prove_through_the_earliest_capped_date(
     )
     base_feed = BranchFeed(
         events=(base_event,),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=base_event.event_date,
@@ -729,7 +716,7 @@ async def test_capped_type_shards_prove_through_the_earliest_capped_date(
         "Arts and Crafts Programs": date(2026, 7, 28),
     }
 
-    async def fetch_single(_branch, age_category, event_type=None):
+    async def fetch_single(_branch, _age_category, event_type=None):
         if event_type == "Workshops and Enrichment" and extra_blocker == "failed":
             raise LibraryApiError(SOURCE_ERROR_REQUEST_FAILED)
         if event_type in capped_last_dates or (
@@ -737,7 +724,6 @@ async def test_capped_type_shards_prove_through_the_earliest_capped_date(
         ):
             return BranchFeed(
                 events=(base_event,),
-                age_category=age_category,
                 source_count=10,
                 parsed_count=10,
                 last_event_date=capped_last_dates.get(event_type, date(2026, 7, 31)),
@@ -745,7 +731,6 @@ async def test_capped_type_shards_prove_through_the_earliest_capped_date(
             )
         return BranchFeed(
             events=(base_event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=base_event.event_date,
@@ -794,18 +779,16 @@ async def test_supplemental_type_shard_integrity_blockers_are_partial(
     )
     base_feed = BranchFeed(
         events=(event,),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=event.event_date,
         ordered=True,
     )
 
-    async def fetch_single(_branch, age_category, event_type=None):
+    async def fetch_single(_branch, _age_category, event_type=None):
         if event_type == "Community Events":
             return BranchFeed(
                 events=(event,),
-                age_category=age_category,
                 source_count=source_count,
                 parsed_count=parsed_count,
                 last_event_date=last_event_date,
@@ -813,7 +796,6 @@ async def test_supplemental_type_shard_integrity_blockers_are_partial(
             )
         return BranchFeed(
             events=(event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=event.event_date,
@@ -856,7 +838,6 @@ async def test_supplemental_type_shard_integrity_blockers_are_partial(
 def test_missing_base_prefix_recovery_remains_a_healthy_limitation() -> None:
     feed = BranchFeed(
         events=(),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 24),
@@ -894,7 +875,6 @@ def test_state_expansion_details_bound_failure_examples() -> None:
     )
     feed = BranchFeed(
         events=(),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 24),
@@ -983,7 +963,6 @@ async def test_diagnostics_include_all_structured_type_feed_blockers(
     )
     feed = BranchFeed(
         events=(),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 24),
@@ -1024,7 +1003,6 @@ async def test_client_bounds_all_rss_request_concurrency() -> None:
     branch = BRANCHES["CEN"]
     base_feed = BranchFeed(
         events=(),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 24),
@@ -1198,10 +1176,9 @@ async def test_client_rejects_untrusted_rss_redirects(location: str) -> None:
 async def test_coordinator_expands_every_current_age_source_before_supplemental_sources(
     hass: HomeAssistant,
 ) -> None:
-    async def fetch_feed(_branch, age_category):
+    async def fetch_feed(_branch, _age_category):
         return BranchFeed(
             events=(),
-            age_category=age_category,
             source_count=10,
             parsed_count=10,
             last_event_date=date(2026, 7, 24),
@@ -1221,7 +1198,6 @@ async def test_coordinator_expands_every_current_age_source_before_supplemental_
         )
         return BranchFeed(
             events=(event,),
-            age_category=feed.age_category,
             source_count=feed.source_count,
             parsed_count=feed.parsed_count,
             last_event_date=feed.last_event_date,
@@ -1266,10 +1242,9 @@ async def test_coordinator_expands_every_current_age_source_before_supplemental_
 async def test_coordinator_bounds_a_stalled_type_expansion(
     hass: HomeAssistant,
 ) -> None:
-    async def fetch_feed(_branch, age_category):
+    async def fetch_feed(_branch, _age_category):
         return BranchFeed(
             events=(),
-            age_category=age_category,
             source_count=10,
             parsed_count=10,
             last_event_date=date(2026, 7, 24),
@@ -1314,10 +1289,9 @@ async def test_coordinator_bounds_a_stalled_type_expansion(
 async def test_stalled_type_expansions_end_by_the_total_deadline(
     hass: HomeAssistant,
 ) -> None:
-    async def fetch_feed(_branch, age_category):
+    async def fetch_feed(_branch, _age_category):
         return BranchFeed(
             events=(),
-            age_category=age_category,
             source_count=10,
             parsed_count=10,
             last_event_date=date(2026, 7, 24),
@@ -1371,10 +1345,9 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
 ) -> None:
     request_slot = asyncio.Semaphore(1)
 
-    async def fetch_feed(_branch, age_category):
+    async def fetch_feed(_branch, _age_category):
         return BranchFeed(
             events=(),
-            age_category=age_category,
             source_count=10,
             parsed_count=10,
             last_event_date=date(2026, 7, 24),
@@ -1424,17 +1397,16 @@ async def test_client_propagates_type_shard_cancellation() -> None:
     branch = BRANCHES["CEN"]
     base_feed = BranchFeed(
         events=(),
-        age_category="Young Adult",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 24),
         ordered=True,
     )
 
-    async def fetch_single(_branch, age_category, event_type=None):
+    async def fetch_single(_branch, _age_category, event_type=None):
         if event_type == OFFICIAL_EVENT_TYPES[0]:
             raise asyncio.CancelledError
-        return empty_feed(age_category)
+        return empty_feed()
 
     client = LibraryClient(None)  # type: ignore[arg-type]
     client._async_fetch_single = AsyncMock(side_effect=fetch_single)
@@ -1459,7 +1431,6 @@ def test_source_plan_is_recomputed_for_the_target_age_window() -> None:
 def test_supplemental_coverage_separates_failures_from_feed_limits() -> None:
     limited = BranchFeed(
         events=(),
-        age_category="School Age",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 25),
@@ -1467,7 +1438,6 @@ def test_supplemental_coverage_separates_failures_from_feed_limits() -> None:
     )
     malformed = BranchFeed(
         events=(),
-        age_category="Preschool",
         source_count=4,
         parsed_count=3,
         last_event_date=date(2026, 7, 27),
@@ -1526,7 +1496,6 @@ def test_coverage_warnings_name_the_unproven_date(
 ) -> None:
     feed = BranchFeed(
         events=(),
-        age_category="Baby",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 22),
@@ -1547,7 +1516,6 @@ def test_coverage_warnings_name_the_unproven_date(
 def test_partial_expansion_proof_clears_only_the_weeks_it_covers() -> None:
     feed = BranchFeed(
         events=(),
-        age_category="Baby",
         source_count=10,
         parsed_count=10,
         last_event_date=date(2026, 7, 21),

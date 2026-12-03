@@ -151,7 +151,6 @@ class BranchFeed:
     """Normalized result and coverage evidence from one custom feed."""
 
     events: tuple[Event, ...]
-    age_category: str
     source_count: int
     parsed_count: int
     last_event_date: date | None
@@ -348,7 +347,6 @@ class LibraryClient:
         event_dates = [event.event_date for event in events]
         return BranchFeed(
             events=tuple(events),
-            age_category=age_category,
             source_count=source_count,
             parsed_count=len(events),
             last_event_date=event_dates[-1] if event_dates else None,

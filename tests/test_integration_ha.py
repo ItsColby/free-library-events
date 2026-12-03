@@ -772,7 +772,6 @@ async def test_setup_status_for_current_week_newborn(
         )
         return BranchFeed(
             events=events,
-            age_category=age_category,
             source_count=2,
             parsed_count=2,
             last_event_date=birth_date,
@@ -830,7 +829,6 @@ async def test_status_projection_checks_current_week_and_advances_at_monday(
                 if branch.code == "CEN"
                 else ()
             ),
-            age_category=age_category,
             source_count=10,
             parsed_count=10,
             last_event_date=event.event_date,
@@ -901,9 +899,7 @@ async def test_unchanged_status_projection_skips_state_write_and_source_io(
     entry = _entry()
     entry.add_to_hass(hass)
     fetch_mock = AsyncMock(
-        side_effect=lambda _branch, age_category, _coverage_end=None: empty_feed(
-            age_category
-        )
+        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
     )
     monday = datetime(2026, 7, 20, 23, 59, tzinfo=LOCAL_TIME_ZONE)
     scheduled: list[tuple[Callable[[datetime], None], datetime, Mock]] = []
@@ -958,9 +954,7 @@ async def test_status_projection_reschedules_for_runtime_timezone_change(
     entry = _entry()
     entry.add_to_hass(hass)
     fetch_mock = AsyncMock(
-        side_effect=lambda _branch, age_category, _coverage_end=None: empty_feed(
-            age_category
-        )
+        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
     )
     scheduled: list[tuple[object, datetime, Mock]] = []
 
@@ -1021,9 +1015,7 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
     entry = _entry()
     entry.add_to_hass(hass)
     fetch_mock = AsyncMock(
-        side_effect=lambda _branch, age_category, _coverage_end=None: empty_feed(
-            age_category
-        )
+        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
     )
     scheduled: list[tuple[object, datetime, Mock]] = []
 
@@ -1139,9 +1131,7 @@ async def test_status_publishes_each_consecutive_failure_attempt(
     entry = _entry()
     entry.add_to_hass(hass)
     fetch_mock = AsyncMock(
-        side_effect=lambda _branch, age_category, _coverage_end=None: empty_feed(
-            age_category
-        )
+        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
     )
 
     with patch(
@@ -1193,8 +1183,8 @@ async def test_status_publishes_each_consecutive_failure_attempt(
         assert failed_button is not None
         assert failed_button.state != STATE_UNAVAILABLE
 
-        fetch_mock.side_effect = lambda _branch, age_category, _coverage_end=None: (
-            empty_feed(age_category)
+        fetch_mock.side_effect = lambda _branch, _age_category, _coverage_end=None: (
+            empty_feed()
         )
         await coordinator.async_refresh()
         await hass.async_block_till_done()
@@ -1234,11 +1224,11 @@ async def test_cancelled_setup_releases_runtime_and_platforms_before_retry(
     forwarding_errors: list[asyncio.CancelledError] = []
     setup_errors: list[BaseException] = []
 
-    async def fetch_feed(_branch, age_category):
+    async def fetch_feed(_branch, _age_category):
         if stage == "first_refresh":
             setup_started.set()
             await release_setup.wait()
-        return empty_feed(age_category)
+        return empty_feed()
 
     async def forward_then_wait(config_entry, platforms):
         await forward_platforms(config_entry, platforms)
@@ -1361,7 +1351,7 @@ async def test_failed_platform_forwarding_releases_entities_before_retry(
 
     with patch(
         "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-        side_effect=lambda _branch, age_category: empty_feed(age_category),
+        side_effect=lambda _branch, _age_category: empty_feed(),
     ):
         with (
             patch.object(
@@ -1425,7 +1415,6 @@ async def test_setup_entities_action_and_redacted_diagnostics(
         )
         return BranchFeed(
             events=(event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=event.event_date,
@@ -1735,7 +1724,7 @@ async def test_cancelled_image_storage_retains_its_expiry_cleanup(
     with (
         patch(
             "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            side_effect=lambda _branch, age_category: empty_feed(age_category),
+            side_effect=lambda _branch, _age_category: empty_feed(),
         ),
         patch(
             "custom_components.free_library_events.async_download_event_images",
@@ -1789,8 +1778,8 @@ async def test_render_digest_rejects_superseded_entry_during_refresh(
     entry = _entry()
     entry.add_to_hass(hass)
 
-    async def fetch_empty(_branch, age_category):
-        return empty_feed(age_category)
+    async def fetch_empty(_branch, _age_category):
+        return empty_feed()
 
     with (
         patch(
@@ -1868,7 +1857,6 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
             )
         return BranchFeed(
             events=events,
-            age_category=age_category,
             source_count=len(events),
             parsed_count=len(events),
             last_event_date=events[0].event_date if events else None,
@@ -2534,10 +2522,9 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
 
     async def fetch_feed(_branch, age_category, _coverage_end=None):
         if age_category not in {"Baby", "Toddler"}:
-            return empty_feed(age_category)
+            return empty_feed()
         return BranchFeed(
             events=(replace(event, age_categories=(age_category,)),),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=event.event_date,
@@ -2702,7 +2689,6 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
         )
         return BranchFeed(
             events=(event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=event.event_date,
@@ -2883,8 +2869,8 @@ async def test_webcal_only_options_edit_applies_live_without_reload(
     )
     entry.add_to_hass(hass)
 
-    async def fetch_feed(_branch, age_category, _coverage_end=None):
-        return empty_feed(age_category)
+    async def fetch_feed(_branch, _age_category, _coverage_end=None):
+        return empty_feed()
 
     with patch(
         "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
@@ -2969,8 +2955,8 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
 
     entry = _entry()
 
-    async def fetch_feed(_branch, age_category, _coverage_end=None):
-        return empty_feed(age_category)
+    async def fetch_feed(_branch, _age_category, _coverage_end=None):
+        return empty_feed()
 
     client = types.SimpleNamespace(async_fetch_feed=AsyncMock(side_effect=fetch_feed))
     coordinator = LibraryDataCoordinator(
@@ -3017,7 +3003,6 @@ async def test_status_separates_a_healthy_supplemental_limit_from_partial_failur
         is_limited = age_category == "Young Adult"
         return BranchFeed(
             events=(),
-            age_category=age_category,
             source_count=10 if is_limited else 1,
             parsed_count=10 if is_limited else 1,
             last_event_date=date(2026, 7, 25 if is_limited else 27),
@@ -3091,7 +3076,6 @@ async def test_digest_discloses_an_operational_supplemental_failure(
         )
         return BranchFeed(
             events=(event,),
-            age_category=age_category,
             source_count=1,
             parsed_count=1,
             last_event_date=event.event_date,
@@ -3138,7 +3122,6 @@ async def test_coordinator_retains_partial_source_success(
     entry = _entry()
     success = BranchFeed(
         events=(),
-        age_category="Baby",
         source_count=3,
         parsed_count=0,
         last_event_date=None,
@@ -3212,7 +3195,6 @@ async def test_coordinator_does_not_retain_unexpected_exception_text(
     private_detail = "synthetic private source detail"
     success = BranchFeed(
         events=(),
-        age_category="Baby",
         source_count=0,
         parsed_count=0,
         last_event_date=None,
@@ -3332,7 +3314,6 @@ async def test_coordinator_bounds_expedited_retry_and_exposes_current_attempt(
 
     success = BranchFeed(
         events=(),
-        age_category="Baby",
         source_count=0,
         parsed_count=0,
         last_event_date=None,
