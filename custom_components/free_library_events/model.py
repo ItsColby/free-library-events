@@ -32,9 +32,7 @@ MAX_URL_LENGTH = 2_048
 PUBLISHER_ORIGIN = "https://libwww.freelibrary.org"
 TRUSTED_PUBLISHER_HOSTS = frozenset({"libwww.freelibrary.org", "www.freelibrary.org"})
 
-# Stable source taxonomy with intentionally overlapping local windows. The
-# library publishes these category names but does not publish numeric bounds.
-# Household age/category choices are derived at refresh time, never stored here.
+# The library publishes the category names. The overlapping age windows are local.
 AGE_CATEGORY_WINDOWS: tuple[tuple[str, float, float], ...] = (
     ("Baby", 0, 36),
     ("Toddler", 9, 48),
@@ -218,7 +216,6 @@ class _HTMLTextExtractor(HTMLParser):
         self._suppressed_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        tag = tag.lower()
         if self._suppressed_depth:
             self._suppressed_depth += 1
             return
@@ -230,12 +227,10 @@ class _HTMLTextExtractor(HTMLParser):
         elif tag in {"p", "li", "div"}:
             self.parts.append("\n\n")
         if tag == "a":
-            values = {key.lower(): value or "" for key, value in attrs}
-            self._link_url = _safe_http_url(values.get("href", ""), self.base_url)
+            self._link_url = _safe_http_url(dict(attrs).get("href") or "", self.base_url)
             self._link_parts = []
 
     def handle_endtag(self, tag: str) -> None:
-        tag = tag.lower()
         if self._suppressed_depth:
             self._suppressed_depth -= 1
             return
@@ -332,7 +327,6 @@ class HTMLDescriptionSanitizer(HTMLParser):
         self._stack.append(("__implicit_paragraph__", "p"))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:  # noqa: C901
-        tag = tag.lower()
         if self._suppressed_depth:
             self._suppressed_depth += 1
             return
@@ -375,8 +369,7 @@ class HTMLDescriptionSanitizer(HTMLParser):
             output_tag = "li"
             self.parts.append(f"<li{self._ITEM}>")
         elif tag == "a":
-            values = {key.lower(): value or "" for key, value in attrs}
-            href = _safe_http_url(values.get("href", ""), self.base_url)
+            href = _safe_http_url(dict(attrs).get("href") or "", self.base_url)
             if href:
                 self._ensure_text_container()
                 output_tag = "a"
@@ -388,11 +381,10 @@ class HTMLDescriptionSanitizer(HTMLParser):
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
-        if tag.lower() != "br":
+        if tag != "br":
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
-        tag = tag.lower()
         if self._suppressed_depth:
             self._suppressed_depth -= 1
             return
@@ -460,9 +452,10 @@ def age_on(birth_date: date, event_date: date) -> tuple[int, int, int]:
     months = (
         (event_date.year - birth_date.year) * 12 + event_date.month - birth_date.month
     )
-    if add_months(birth_date, months) > event_date:
-        months -= 1
     anchor = add_months(birth_date, months)
+    if anchor > event_date:
+        months -= 1
+        anchor = add_months(birth_date, months)
     return months // 12, months % 12, (event_date - anchor).days
 
 
@@ -521,17 +514,16 @@ def format_age(birth_date: date, event_date: date) -> str:
 
     years, months, _ = age_on(birth_date, event_date)
     completed_months = years * 12 + months
-    elapsed_days = (event_date - birth_date).days
     if completed_months < 2:
-        completed_weeks = elapsed_days // 7
+        completed_weeks = (event_date - birth_date).days // 7
         if completed_weeks == 0:
             return "under 1 week"
         return f"{completed_weeks} week" + ("s" if completed_weeks != 1 else "")
     if completed_months < 24:
-        return f"{completed_months} month" + ("s" if completed_months != 1 else "")
+        return f"{completed_months} months"
     if years < 5 and 5 <= months <= 7:
         return f"{years}½ years"
-    return f"{years} year" + ("s" if years != 1 else "")
+    return f"{years} years"
 
 
 def format_time(value: time) -> str:
@@ -657,28 +649,22 @@ def _description_data(
     raw_html: str,
     trailer: str,
     base_url: str = "",
-) -> tuple[str, tuple[DescriptionLink, ...]]:
+) -> tuple[str, tuple[DescriptionLink, ...], str]:
+    """Extract plain text, safe links, and sanitized email markup."""
+
+    repaired_html = _repair_bare_numeric_entities(raw_html)
     extractor = _HTMLTextExtractor(base_url)
-    extractor.feed(_repair_bare_numeric_entities(raw_html))
+    extractor.feed(repaired_html)
     extractor.close()
-    value = html.unescape(extractor.text()).strip()
-    if trailer and value.endswith(trailer):
-        value = value[: -len(trailer)].rstrip()
-    return value, tuple(extractor.links)
-
-
-def _description_render_html(
-    raw_html: str,
-    trailer: str,
-    base_url: str = "",
-) -> str:
-    """Return a small, email-safe subset of the publisher's description HTML."""
+    description = html.unescape(extractor.text()).strip()
 
     sanitizer = HTMLDescriptionSanitizer(base_url)
-    sanitizer.feed(_repair_bare_numeric_entities(raw_html))
+    sanitizer.feed(repaired_html)
     sanitizer.close()
     value = sanitizer.rendered_html()
     if trailer:
+        if description.endswith(trailer):
+            description = description[: -len(trailer)].rstrip()
         escaped_trailer = html.escape(trailer)
         trailer_index = value.rfind(escaped_trailer)
         if trailer_index >= 0 and re.fullmatch(
@@ -688,14 +674,12 @@ def _description_render_html(
             value = (
                 value[:trailer_index] + value[trailer_index + len(escaped_trailer) :]
             )
-    value = re.sub(
+    rendered = re.sub(
         r'<p class="event-description-paragraph"[^>]*>\s*</p>',
         "",
         value,
     ).strip()
-    if value and not re.search(r"<(?:p|ul|ol)\b", value):
-        value = f"{HTMLDescriptionSanitizer._PARAGRAPH}{value}</p>"
-    return value
+    return description, tuple(extractor.links), rendered
 
 
 _VENUE_SUFFIX = (
@@ -806,24 +790,24 @@ def event_modality(
 def clean_image_url(raw_url: str, base_url: str = "") -> str:
     """Return a publisher-hosted HTTPS image URL."""
 
-    value = raw_url.strip().replace("\\", "/")
-    if not value:
-        return ""
-    url = _safe_http_url(value, base_url)
-    if not url:
-        return ""
+    url = _safe_http_url(raw_url.replace("\\", "/"), base_url)
+    return url if url and is_trusted_publisher_https_url(url) else ""
+
+
+def is_trusted_publisher_https_url(url: str) -> bool:
+    """Check the network boundary shared by RSS feeds and images."""
+
     try:
         parsed = urllib.parse.urlparse(url)
-        hostname = (parsed.hostname or "").lower()
         port = parsed.port
     except ValueError:
-        return ""
+        return False
     return (
-        url
-        if parsed.scheme == "https"
-        and hostname in TRUSTED_PUBLISHER_HOSTS
+        parsed.scheme == "https"
+        and (parsed.hostname or "").casefold() in TRUSTED_PUBLISHER_HOSTS
+        and parsed.username is None
+        and parsed.password is None
         and port in (None, 443)
-        else ""
     )
 
 
@@ -834,8 +818,7 @@ def parse_feed(
 ) -> tuple[list[Event], int]:
     """Parse one official branch RSS feed."""
 
-    root = _safe_feed_root(xml_content)
-    items = root.findall("./channel/item")
+    items = _safe_feed_items(xml_content)
     events: list[Event] = []
     for item in items[:MAX_PARSED_RSS_ITEMS]:
         start_date_text = (item.findtext("startdate") or "").strip()
@@ -852,14 +835,8 @@ def parse_feed(
             item.findtext("guid") or ""
         )
         trailer = f"{start_date_text}, {start_time_text} - {branch.name}"
-        raw_description = item.findtext("description") or ""
-        description, description_links = _description_data(
-            raw_description,
-            trailer,
-            link or branch.calendar_url,
-        )
-        description_html = _description_render_html(
-            raw_description,
+        description, description_links, description_html = _description_data(
+            item.findtext("description") or "",
             trailer,
             link or branch.calendar_url,
         )
@@ -893,18 +870,18 @@ def parse_feed(
     return events, len(items)
 
 
-def _safe_feed_root(xml_content: bytes | str) -> ET.Element:
-    """Parse a bounded RSS payload after rejecting DTD and entity declarations."""
+def _safe_feed_items(xml_content: bytes | str) -> list[ET.Element]:
+    """Read the items from one RSS channel after screening XML declarations."""
 
     security_scan_text = _xml_security_scan_text(xml_content)
     if any(marker in security_scan_text for marker in ("<!doctype", "<!entity")):
         raise ValueError("RSS payload contains a forbidden XML declaration")
-    # The fetcher bounds payload size and source hosts. Parse the original content so
-    # ElementTree retains its normal XML encoding detection after the normalized scan.
+    # Parse the original content to preserve ElementTree's encoding detection.
     root = ET.fromstring(xml_content)  # noqa: S314
-    if root.tag != "rss" or len(root.findall("channel")) != 1:
+    channels = root.findall("channel")
+    if root.tag != "rss" or len(channels) != 1:
         raise ValueError("RSS payload does not contain one feed channel")
-    return root
+    return channels[0].findall("item")
 
 
 def _xml_security_scan_text(xml_content: bytes | str) -> str:

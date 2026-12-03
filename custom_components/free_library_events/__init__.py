@@ -40,6 +40,7 @@ from .const import (
     SERVICE_RENDER_DIGEST,
 )
 from .coordinator import (
+    LibraryConfigEntry,
     LibraryDataCoordinator,
     coverage_warnings,
     source_expansion_details,
@@ -55,13 +56,11 @@ from .email_images import (
     ImageDownloadBatch,
     StoredImageBundle,
     async_download_event_images,
-    purge_stale_image_runs,
     purge_stored_image_runs,
     remove_stored_image_run,
     store_downloaded_images,
 )
 from .model import BRANCHES, event_identity, next_week_start
-from .runtime import LibraryConfigEntry
 from .webcal import async_register_webcal_view
 
 _LOGGER = logging.getLogger(__name__)
@@ -84,16 +83,6 @@ RENDER_DIGEST_SCHEMA = probatio.Schema(
         probatio.Optional(ATTR_EMBED_IMAGES, default=False): cv.boolean,
     }
 )
-
-
-def _referenced_embedded_image_paths(
-    rendered_html: str, image_paths: tuple[str, ...]
-) -> tuple[str, ...]:
-    """Return only stored CID images referenced by the final email HTML."""
-
-    return tuple(
-        path for path in image_paths if f'src="cid:{Path(path).name}"' in rendered_html
-    )
 
 
 def _email_image_storage(hass: HomeAssistant) -> tuple[Path, str | None]:
@@ -217,7 +206,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> b
         try:
             await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
         except Exception, asyncio.CancelledError:  # noqa: BLE001
-            # Preserve the original setup failure if rollback also fails.
             _LOGGER.error("Error unloading platforms after setup failure")
         raise
     return True
@@ -280,7 +268,7 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
     week_end = week_start + timedelta(days=6)
     birth_date = date.fromisoformat(config[CONF_BIRTH_DATE])
     relevant_error_keys = source_keys_for_window(
-        tuple(data.source_errors), birth_date, week_start, week_end
+        data.source_errors, birth_date, week_start, week_end
     )
     source_errors = [source_label(key) for key in relevant_error_keys]
     source_warnings = coverage_warnings(data, birth_date, week_start, week_end)
@@ -303,13 +291,9 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
                 distance_by_branch_code[branch.code] = branch_distance
     image_url_overrides: dict[str, str] | None = None
     image_layout_overrides: dict[str, Literal["side", "hero"]] | None = None
-    embedded_image_paths: tuple[str, ...] = ()
-    image_download_count = 0
-    image_download_failure_count = 0
-    image_download_failure_examples: tuple[str, ...] = ()
-    image_expires_at: str | None = None
-    image_root, source_directory_id = _email_image_storage(hass)
-    if call.data[ATTR_EMBED_IMAGES]:
+    embed_images = call.data[ATTR_EMBED_IMAGES]
+    if embed_images:
+        image_root, source_directory_id = _email_image_storage(hass)
         _weekly_events, included_events = select_digest_events(
             data.events,
             birth_date=birth_date,
@@ -323,11 +307,10 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
         download_batch = await async_download_event_images(
             async_get_clientsession(hass), included_events
         )
-        image_download_count = download_batch.requested_count
         image_download_failure_count = download_batch.failure_count
         image_download_failure_examples = download_batch.failure_examples
         await hass.async_add_executor_job(
-            purge_stale_image_runs,
+            purge_stored_image_runs,
             image_root,
             datetime.now(UTC).timestamp() - IMAGE_CACHE_TTL_SECONDS,
         )
@@ -337,19 +320,21 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
                 f"{DOMAIN} store digest images",
             )
         )
+        render_urls = {url: url for url in download_batch.fallback_urls}
+        source_layouts: dict[str, str] = {}
+        embedded_image_paths: tuple[str, ...] = ()
         if stored_images is None:
-            image_download_failure_count = image_download_count
+            image_download_failure_count = download_batch.requested_count
             image_download_failure_examples = (
                 "Home Assistant could not store digest images",
             )
-        fallback_urls = set(download_batch.fallback_urls)
-        if stored_images is None:
-            fallback_urls.update(image.source_url for image in download_batch.images)
-        render_urls = {source_url: source_url for source_url in fallback_urls}
-        source_layouts: dict[str, str] = {}
-        if stored_images is not None:
+            render_urls.update(
+                (image.source_url, image.source_url) for image in download_batch.images
+            )
+        else:
             render_urls.update(stored_images.source_url_to_cid)
             source_layouts = stored_images.source_url_to_layout
+            embedded_image_paths = stored_images.paths
         image_url_overrides = {
             event_identity(event): render_urls.get(event.image_url, "")
             for event in included_events
@@ -360,8 +345,6 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
             )
             for event in included_events
         }
-        if stored_images is not None:
-            embedded_image_paths = stored_images.paths
     response = await hass.async_add_executor_job(
         partial(
             build_digest,
@@ -385,9 +368,12 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
     metadata = cast(dict[str, Any], response["metadata"])
     metadata["expanded_capped_sources"] = source_expansion_details(data.source_statuses)
     metadata["fetched_at"] = data.fetched_at.isoformat()
-    if call.data[ATTR_EMBED_IMAGES]:
-        embedded_image_paths = _referenced_embedded_image_paths(
-            cast(str, response["html"]), embedded_image_paths
+    if embed_images:
+        rendered_html = cast(str, response["html"])
+        embedded_image_paths = tuple(
+            path
+            for path in embedded_image_paths
+            if f'src="cid:{Path(path).name}"' in rendered_html
         )
         response["images"] = list(embedded_image_paths)
         attachments = _smtp_attachments(
@@ -398,7 +384,7 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:  # noqa: C
         response["attachments"] = attachments
         metadata["embedded_image_count"] = len(embedded_image_paths)
         metadata["smtp_attachment_count"] = len(attachments)
-        metadata["image_download_count"] = image_download_count
+        metadata["image_download_count"] = download_batch.requested_count
         metadata["image_download_failure_count"] = image_download_failure_count
         metadata["image_download_failure_examples"] = list(
             image_download_failure_examples

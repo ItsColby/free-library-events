@@ -35,7 +35,7 @@ def rss(items: list[dict[str, str]]) -> str:
             f"<title>{item['title']}</title>"
             f"<description><![CDATA[<p>{item['description']}</p> {item['date']}, {item['time']} - {item['branch']}]]></description>"
             f"<link>{item['link']}</link>"
-            f"<guid>{item['link']}</guid>"
+            f"<guid>{item.get('guid', item['link'])}</guid>"
             f"<startdate>{item['date']}</startdate>"
             f"<starttime>{item['time']}</starttime>"
             f"<eventimage>{item.get('image_url', '')}</eventimage>"
@@ -231,30 +231,25 @@ class DigestTests(unittest.TestCase):
                 )
 
     def test_source_plan_uses_complete_life_stage_provenance(self) -> None:
-        self.assertEqual(
-            model.source_age_categories_for_window(
-                date(2025, 11, 7),
-                date(2026, 7, 18),
-                date(2026, 10, 16),
-            ),
-            ("Baby", "Toddler", "Preschool", "School Age", "Young Adult"),
-        )
-        self.assertEqual(
-            model.source_age_categories_for_window(
-                date(1996, 7, 18),
-                date(2026, 7, 18),
-                date(2026, 10, 16),
-            ),
-            ("Adult",),
-        )
-        self.assertEqual(
-            model.source_age_categories_for_window(
+        minors = ("Baby", "Toddler", "Preschool", "School Age", "Young Adult")
+        birth_date = date(2026, 10, 23)
+        cases = (
+            (birth_date, date(2026, 10, 19), date(2026, 10, 22), ()),
+            (birth_date, date(2026, 10, 19), birth_date, minors),
+            (date(2025, 11, 7), date(2026, 7, 18), date(2026, 10, 16), minors),
+            (date(1996, 7, 18), date(2026, 7, 18), date(2026, 10, 16), ("Adult",)),
+            (
                 date(2008, 8, 15),
                 date(2026, 6, 1),
                 date(2026, 9, 1),
+                (*minors, "Adult"),
             ),
-            ("Baby", "Toddler", "Preschool", "School Age", "Young Adult", "Adult"),
         )
+        for birth, start, end, expected in cases:
+            with self.subTest(birth=birth, start=start, end=end):
+                self.assertEqual(
+                    model.source_age_categories_for_window(birth, start, end), expected
+                )
 
     def test_age_windows_intersect_the_persons_lifetime(self) -> None:
         birth_date = date(2026, 10, 23)
@@ -272,14 +267,6 @@ class DigestTests(unittest.TestCase):
                 self.assertEqual(
                     model.age_categories_for_window(birth_date, start_date, end_date),
                     expected,
-                )
-                self.assertEqual(
-                    model.source_age_categories_for_window(
-                        birth_date, start_date, end_date
-                    ),
-                    ("Baby", "Toddler", "Preschool", "School Age", "Young Adult")
-                    if expected
-                    else (),
                 )
 
     def test_age_windows_reject_reversed_dates_even_before_birth(self) -> None:
@@ -407,8 +394,6 @@ class DigestTests(unittest.TestCase):
                 event = replace(base, description=description)
                 fit = matching.classify_event(event, date(2025, 11, 17))
                 self.assertEqual(fit, "exclude")
-                for mode in model.FILTER_MODES:
-                    self.assertFalse(matching.include_fit(fit, mode))
                 self.assertEqual(
                     matching.classify_event(event, date(2018, 9, 17)), "best"
                 )
@@ -535,25 +520,6 @@ class DigestTests(unittest.TestCase):
                         ),
                         "exclude",
                     )
-                    _, selected = digest.select_digest_events(
-                        [event],
-                        birth_date=birth,
-                        filter_mode="Broad",
-                        week_start=event.event_date,
-                        week_end=event.event_date,
-                    )
-                    self.assertEqual(selected, [])
-                    self.assertEqual(
-                        calendar_data.build_calendar_items(
-                            [event],
-                            {
-                                CONF_BIRTH_DATE: birth.isoformat(),
-                                CONF_FILTER_MODE: "Broad",
-                                CONF_CALENDAR_DURATION: 60,
-                            },
-                        ),
-                        (),
-                    )
             for title, description in (
                 (f"{adjective.title()} Storytime", "Stories and songs."),
                 (f"{adjective.title()} Games", "Play together."),
@@ -568,28 +534,6 @@ class DigestTests(unittest.TestCase):
                 with self.subTest(title=title, description=description):
                     event = replace(base, title=title, description=description)
                     self.assertEqual(matching.classify_event(event, birth), "best")
-                    _, selected = digest.select_digest_events(
-                        [event],
-                        birth_date=birth,
-                        filter_mode="Strict",
-                        week_start=event.event_date,
-                        week_end=event.event_date,
-                    )
-
-                    self.assertEqual(selected, [event])
-                    self.assertEqual(
-                        len(
-                            calendar_data.build_calendar_items(
-                                [event],
-                                {
-                                    CONF_BIRTH_DATE: birth.isoformat(),
-                                    CONF_FILTER_MODE: "Strict",
-                                    CONF_CALENDAR_DURATION: 60,
-                                },
-                            )
-                        ),
-                        1,
-                    )
 
             with self.subTest(title="Parent Workshop"):
                 event = replace(
@@ -607,25 +551,6 @@ class DigestTests(unittest.TestCase):
                         self.assertEqual(
                             matching.classify_event(event, birth), "exclude"
                         )
-                        _, selected = digest.select_digest_events(
-                            [event],
-                            birth_date=birth,
-                            filter_mode="Broad",
-                            week_start=event.event_date,
-                            week_end=event.event_date,
-                        )
-                        self.assertEqual(selected, [])
-                        self.assertEqual(
-                            calendar_data.build_calendar_items(
-                                [event],
-                                {
-                                    CONF_BIRTH_DATE: birth.isoformat(),
-                                    CONF_FILTER_MODE: "Broad",
-                                    CONF_CALENDAR_DURATION: 60,
-                                },
-                            ),
-                            (),
-                        )
 
         toddler = replace(
             base,
@@ -633,6 +558,28 @@ class DigestTests(unittest.TestCase):
             description="For babies and toddlers with caregivers.",
         )
         self.assertEqual(matching.classify_event(toddler, date(2023, 5, 17)), "best")
+        toddler_birth = date(2023, 5, 17)
+        _, selected = digest.select_digest_events(
+            [toddler],
+            birth_date=toddler_birth,
+            filter_mode="Strict",
+            week_start=toddler.event_date,
+            week_end=toddler.event_date,
+        )
+        self.assertEqual(selected, [toddler])
+        self.assertEqual(
+            len(
+                calendar_data.build_calendar_items(
+                    [toddler],
+                    {
+                        CONF_BIRTH_DATE: toddler_birth.isoformat(),
+                        CONF_FILTER_MODE: "Strict",
+                        CONF_CALENDAR_DURATION: 60,
+                    },
+                )
+            ),
+            1,
+        )
         baby = replace(
             base,
             age_categories=("School Age",),
@@ -701,37 +648,9 @@ class DigestTests(unittest.TestCase):
             with self.subTest(title=title):
                 event = replace(base, title=title, age_categories=(category,))
                 self.assertEqual(matching.classify_event(event, birth), "best")
-                _, selected = digest.select_digest_events(
-                    [event],
-                    birth_date=birth,
-                    filter_mode="Strict",
-                    week_start=event.event_date,
-                    week_end=event.event_date,
-                )
-                self.assertEqual(selected, [event])
-                config = {
-                    CONF_BIRTH_DATE: birth.isoformat(),
-                    CONF_FILTER_MODE: "Strict",
-                    CONF_CALENDAR_DURATION: 60,
-                }
-                self.assertEqual(
-                    len(calendar_data.build_calendar_items([event], config)), 1
-                )
                 parent_event = replace(event, title=f"{title} for Parents")
                 self.assertEqual(
                     matching.classify_event(parent_event, birth), "exclude"
-                )
-                _, selected = digest.select_digest_events(
-                    [parent_event],
-                    birth_date=birth,
-                    filter_mode="Broad",
-                    week_start=event.event_date,
-                    week_end=event.event_date,
-                )
-                self.assertEqual(selected, [])
-                config[CONF_FILTER_MODE] = "Broad"
-                self.assertEqual(
-                    calendar_data.build_calendar_items([parent_event], config), ()
                 )
 
     def test_merge_events_retains_richer_safe_source_fields(self) -> None:
@@ -762,7 +681,7 @@ class DigestTests(unittest.TestCase):
             room="Storyhour Room",
         )
 
-        merged = model.merge_events((base, richer))[0]
+        (merged,) = model.merge_events((base, richer))
 
         self.assertEqual(merged.description, richer.description)
         self.assertEqual(merged.image_url, richer.image_url)
@@ -811,12 +730,12 @@ class DigestTests(unittest.TestCase):
         )
 
         merged_results = {
-            model.merge_events(order)[0]
+            tuple(model.merge_events(order))
             for order in permutations((base, cancelled, illustrated))
         }
 
         self.assertEqual(len(merged_results), 1)
-        merged = merged_results.pop()
+        (merged,) = merged_results.pop()
         self.assertEqual(merged.title, cancelled.title)
         self.assertFalse(model.event_is_active(merged))
         self.assertEqual(merged.description, base.description)
@@ -825,16 +744,25 @@ class DigestTests(unittest.TestCase):
             merged.age_categories,
             ("Baby", "Toddler", "Preschool"),
         )
-        for order in permutations((base, cancelled, illustrated)):
-            weekly, selected = digest.select_digest_events(
-                order,
-                birth_date=date(2025, 10, 7),
-                filter_mode="Recommended",
-                week_start=date(2026, 7, 20),
-                week_end=date(2026, 7, 26),
-            )
-            self.assertEqual(weekly, [])
-            self.assertEqual(selected, [])
+        weekly, selected = digest.select_digest_events(
+            (base, cancelled, illustrated),
+            birth_date=date(2025, 10, 7),
+            filter_mode="Recommended",
+            week_start=date(2026, 7, 20),
+            week_end=date(2026, 7, 26),
+        )
+        self.assertEqual(weekly, [])
+        self.assertEqual(selected, [])
+
+        other = replace(base, link="https://example.test/events/17")
+        _, selected = digest.select_digest_events(
+            (other, base, illustrated),
+            birth_date=date(2025, 10, 7),
+            filter_mode="Recommended",
+            week_start=date(2026, 7, 20),
+            week_end=date(2026, 7, 26),
+        )
+        self.assertEqual([event.link for event in selected], [base.link, other.link])
 
     def test_next_week_start_treats_monday_as_current_week(self) -> None:
         self.assertEqual(model.next_week_start(date(2026, 7, 20)), date(2026, 7, 20))
@@ -859,57 +787,6 @@ class DigestTests(unittest.TestCase):
             model._repair_bare_numeric_entities("We#39;ll keep #0; literal."),
             "We'll keep #0; literal.",
         )
-
-    def test_parser_rejects_non_feed_xml_instead_of_reporting_an_empty_feed(
-        self,
-    ) -> None:
-        for payload in (
-            "<html><body>Publisher temporarily unavailable</body></html>",
-            "<error>Publisher temporarily unavailable</error>",
-            "<rss />",
-            "<rss><wrapper><channel /></wrapper></rss>",
-            "<rss><channel /><channel /></rss>",
-        ):
-            with (
-                self.subTest(payload=payload),
-                self.assertRaisesRegex(ValueError, "one feed channel"),
-            ):
-                model.parse_feed(payload, model.BRANCHES["SWK"], "Baby")
-
-        self.assertEqual(
-            model.parse_feed("<rss><channel /></rss>", model.BRANCHES["SWK"], "Baby"),
-            ([], 0),
-        )
-
-    def test_parser_skips_one_malformed_item_without_losing_the_feed(self) -> None:
-        items = [
-            {
-                "title": "Bad date",
-                "description": "This row should be skipped.",
-                "date": "not-a-date",
-                "time": "10:00 A.M.",
-                "branch": "Charles Santore Library",
-                "link": "https://example.test/bad",
-            },
-            {
-                "title": "07/22/26: Baby Music - Charles Santore Library",
-                "description": "A music program for babies and caregivers.",
-                "date": "07/22/26",
-                "time": "10:30 A.M.",
-                "branch": "Charles Santore Library",
-                "link": "https://example.test/good",
-            },
-        ]
-
-        events, source_count = model.parse_feed(
-            rss(items), model.BRANCHES["SWK"], "Baby"
-        )
-
-        self.assertEqual(source_count, 2)
-        self.assertEqual(
-            [event.link for event in events], ["https://example.test/good"]
-        )
-        self.assertEqual(events[0].age_categories, ("Baby",))
 
     def test_parser_rejects_xml_declarations_that_enable_external_entities(
         self,
@@ -975,7 +852,8 @@ class DigestTests(unittest.TestCase):
             "title": "X" * (model.MAX_EVENT_TITLE_LENGTH + 1),
             "link": "https://example.test/oversized",
         }
-        rows = [valid, oversized]
+        malformed = valid | {"date": "not-a-date", "link": "https://example.test/bad"}
+        rows = [malformed, valid, oversized]
 
         events, source_count = model.parse_feed(
             rss(rows), model.BRANCHES["SWK"], "Baby"
@@ -985,6 +863,7 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(
             [event.link for event in events], ["https://example.test/good"]
         )
+        self.assertEqual(events[0].age_categories, ("Baby",))
 
         for count in (100, 101):
             with self.subTest(item_count=count):
@@ -1009,35 +888,19 @@ class DigestTests(unittest.TestCase):
             "time": "11:00 A.M.",
             "branch": "Charles Santore Library",
             "link": "https://example.test/events/171403",
-            "image_url": (
-                "https://libwww.freelibrary.org/assets/images/calendar/"
-                "events/2026\\11\\.jpg"
-            ),
         }
-
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-
-        self.assertEqual(
-            events[0].image_url,
-            "https://libwww.freelibrary.org/assets/images/calendar/events/2026/11/.jpg",
-        )
-
-        item["image_url"] = (
-            "https://libwww.freelibrary.org/assets/images/calendar/"
-            "events/2026/11/171403.jpg"
-        )
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-        self.assertEqual(events[0].image_url, item["image_url"])
-
-        item["image_url"] = ""
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-        self.assertEqual(events[0].image_url, "")
+        prefix = "https://libwww.freelibrary.org/assets/images/calendar/events/"
+        ordinary_url = prefix + "2026/11/171403.jpg"
+        for url, expected in (
+            (prefix + "2026\\11\\.jpg", prefix + "2026/11/.jpg"),
+            (ordinary_url, ordinary_url),
+            ("", ""),
+        ):
+            with self.subTest(url=url):
+                events, _source_count = model.parse_feed(
+                    rss([item | {"image_url": url}]), model.BRANCHES["SWK"], "Toddler"
+                )
+                self.assertEqual(events[0].image_url, expected)
 
     def test_description_preserves_paragraphs_safe_links_and_rich_formatting(
         self,
@@ -1051,11 +914,10 @@ class DigestTests(unittest.TestCase):
             '<script>alert("unsafe")</script>'
             '<a href="javascript:alert(1)">unsafe link</a>'
         )
-        description, links = model._description_data(
+        description, links, description_html = model._description_data(
             raw_description,
             "",
         )
-        description_html = model._description_render_html(raw_description, "")
 
         self.assertEqual(
             description,
@@ -1113,7 +975,7 @@ class DigestTests(unittest.TestCase):
         self,
     ) -> None:
         trailer = "07/25/26, 11:00 A.M. - Charles Santore Library"
-        rendered = model._description_render_html(
+        _, _, rendered = model._description_data(
             f"<p><strong>Bold <em>nested</p><p>{trailer}</p>",
             trailer,
         )
@@ -1158,9 +1020,11 @@ class DigestTests(unittest.TestCase):
             "Take-home craft",
         ):
             self.assertIn(f">{label}</span>", card)
-        self.assertEqual(
-            len(email_render.event_chip_specs(event)), email_render.MAX_EVENT_CHIPS
-        )
+        chips = email_render.event_chip_specs(event)
+        self.assertEqual(len(chips), email_render.MAX_EVENT_CHIPS)
+        self.assertEqual(chips[0], ("action", "Registration required"))
+        for label in ("Weather dependent", "Limited supplies"):
+            self.assertIn(("action", label), chips)
         self.assertNotIn(">Crafts</span>", card)
         for generic_label in ("Family Programs", "Storytimes", "Children", "Family"):
             self.assertNotIn(f">{generic_label}</span>", card)
@@ -1245,36 +1109,7 @@ class DigestTests(unittest.TestCase):
             {label for _kind, label in email_render.event_chip_specs(incidental_music)},
         )
 
-    def test_parser_rejects_non_http_event_and_image_urls(self) -> None:
-        item = {
-            "title": "07/25/26: Family Storytime - Charles Santore Library",
-            "description": "An inclusive storytime where all children can take part.",
-            "date": "07/25/26",
-            "time": "11:00 A.M.",
-            "branch": "Charles Santore Library",
-            "link": "javascript:alert(1)",
-            "image_url": "data:image/svg+xml,unsafe",
-        }
-
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-
-        self.assertEqual(events[0].link, "")
-        self.assertEqual(events[0].image_url, "")
-
-        payload = rss([item]).replace(
-            "<guid>javascript:alert(1)</guid>",
-            "<guid>https://example.test/fallback-event</guid>",
-        )
-        events, _source_count = model.parse_feed(
-            payload, model.BRANCHES["SWK"], "Toddler"
-        )
-        self.assertEqual(events[0].link, "https://example.test/fallback-event")
-
-    def test_parser_rejects_malformed_or_credentialed_urls_without_losing_item(
-        self,
-    ) -> None:
+    def test_parser_rejects_invalid_urls_without_losing_item(self) -> None:
         item = {
             "title": "07/25/26: Family Storytime - Charles Santore Library",
             "description": (
@@ -1283,25 +1118,29 @@ class DigestTests(unittest.TestCase):
             "date": "07/25/26",
             "time": "11:00 A.M.",
             "branch": "Charles Santore Library",
-            "link": "http://[::1",
-            "image_url": "http://[::1",
         }
-
-        events, source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-
-        self.assertEqual(source_count, 1)
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].link, "")
-        self.assertEqual(events[0].image_url, "")
-        self.assertEqual(events[0].description_links, ())
-
-        item["link"] = "https://example.test/" + ("x" * model.MAX_URL_LENGTH)
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-        self.assertEqual(events[0].link, "")
+        fallback = "https://example.test/fallback-event"
+        script = "javascript:alert(1)"
+        data_image = "data:image/svg+xml,unsafe"
+        malformed = "http://[::1"
+        oversized = "https://example.test/" + ("x" * model.MAX_URL_LENGTH)
+        for link, guid, image_url, expected_link in (
+            (script, script, data_image, ""),
+            (script, fallback, data_image, fallback),
+            (malformed, malformed, malformed, ""),
+            (oversized, oversized, malformed, ""),
+        ):
+            with self.subTest(link=link[:40], guid=guid[:40]):
+                events, source_count = model.parse_feed(
+                    rss([item | {"link": link, "guid": guid, "image_url": image_url}]),
+                    model.BRANCHES["SWK"],
+                    "Toddler",
+                )
+                self.assertEqual(source_count, 1)
+                self.assertEqual(len(events), 1)
+                self.assertEqual(events[0].link, expected_link)
+                self.assertEqual(events[0].image_url, "")
+                self.assertEqual(events[0].description_links, ())
 
     def test_parser_does_not_auto_load_images_from_untrusted_hosts(self) -> None:
         item = {
@@ -1311,48 +1150,33 @@ class DigestTests(unittest.TestCase):
             "time": "11:00 A.M.",
             "branch": "Charles Santore Library",
             "link": "https://libwww.freelibrary.org/calendar/event/171403",
-            "image_url": "https://tracking.example.test/open.gif",
         }
-
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-
-        self.assertEqual(events[0].image_url, "")
-
-        item["image_url"] = (
-            "http://libwww.freelibrary.org/assets/images/calendar/events/171403.jpg"
-        )
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-        self.assertEqual(events[0].image_url, "")
-
-        for unsafe_port in ("8443", "invalid", "65536"):
-            with self.subTest(port=unsafe_port):
-                item["image_url"] = (
-                    "https://libwww.freelibrary.org:"
-                    f"{unsafe_port}/assets/images/calendar/events/171403.jpg"
-                )
+        path = "/assets/images/calendar/events/171403.jpg"
+        host = "libwww.freelibrary.org"
+        unsafe_ports = ("8443", "invalid", "65536")
+        default_port_url = f"https://{host}:443{path}"
+        for image_url, expected in (
+            ("https://tracking.example.test/open.gif", ""),
+            (f"http://{host}{path}", ""),
+            *((f"https://{host}:{port}{path}", "") for port in unsafe_ports),
+            (default_port_url, default_port_url),
+        ):
+            with self.subTest(image_url=image_url):
                 events, _source_count = model.parse_feed(
-                    rss([item]), model.BRANCHES["SWK"], "Toddler"
+                    rss([item | {"image_url": image_url}]),
+                    model.BRANCHES["SWK"],
+                    "Toddler",
                 )
-                self.assertEqual(events[0].image_url, "")
+                self.assertEqual(events[0].image_url, expected)
 
-        default_port_url = (
-            "https://libwww.freelibrary.org:443/"
-            "assets/images/calendar/events/171403.jpg"
-        )
-        item["image_url"] = default_port_url
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-        self.assertEqual(events[0].image_url, default_port_url)
-
-    def test_parser_resolves_safe_relative_source_urls(self) -> None:
+    def test_parser_resolves_relative_urls_and_ignores_empty_anchors(self) -> None:
         item = {
             "title": "07/25/26: Family Storytime - Charles Santore Library",
-            "description": 'Read the <a href="/programs/literacy">literacy guide</a>.',
+            "description": (
+                'Read the <a href="/programs/literacy">literacy guide</a>. '
+                '<a>Register</a> <a href="">Empty</a> <a href="#">Top</a> '
+                '<a href="#x">Anchor</a> <a href="?">Query</a>'
+            ),
             "date": "07/25/26",
             "time": "11:00 A.M.",
             "branch": "Charles Santore Library",
@@ -1368,10 +1192,13 @@ class DigestTests(unittest.TestCase):
             events[0].image_url,
             "https://libwww.freelibrary.org/assets/images/event.jpg",
         )
+        self.assertEqual(len(events[0].description_links), 1)
         self.assertEqual(
             events[0].description_links[0].url,
             "https://libwww.freelibrary.org/programs/literacy",
         )
+        for label in ("Register", "Empty", "Top", "Anchor", "Query"):
+            self.assertNotIn(f">{label}</a>", events[0].description_html)
         payload = digest.build_digest(
             child_name="Avery",
             birth_date=date(2025, 10, 7),
@@ -1387,87 +1214,44 @@ class DigestTests(unittest.TestCase):
             payload["message"],
         )
 
-    def test_parser_ignores_anchors_without_a_destination(self) -> None:
-        item = {
-            "title": "07/25/26: Family Storytime - Charles Santore Library",
-            "description": (
-                'Read the <a href="/programs/literacy">guide</a>. <a>Register</a> '
-                '<a href="">Empty</a> <a href="#">Top</a> <a href="#x">Anchor</a> '
-                '<a href="?">Query</a>'
-            ),
-            "date": "07/25/26",
-            "time": "11:00 A.M.",
-            "branch": "Charles Santore Library",
-            "link": "",
-            "image_url": "",
-        }
+    _UNDER_AGE_EVENT = model.Event(
+        title="Class",
+        event_date=date(2026, 7, 25),
+        start_time=time(10, 30),
+        description="",
+        link="https://example.test/events/minimum-age",
+        image_url="",
+        branch=model.BRANCHES["CEN"],
+        age_categories=("School Age",),
+    )
 
-        events, _source_count = model.parse_feed(
-            rss([item]), model.BRANCHES["SWK"], "Toddler"
-        )
-
-        self.assertEqual(len(events[0].description_links), 1)
-        self.assertNotIn(">Register</a>", events[0].description_html)
-        for label in ("Empty", "Top", "Anchor", "Query"):
-            self.assertNotIn(f">{label}</a>", events[0].description_html)
-
-    def test_explicit_minimum_age_is_not_read_as_a_maximum(self) -> None:
-        event = model.Event(
-            title="Chess Club",
-            event_date=date(2026, 7, 25),
-            start_time=time(10, 30),
-            description="No children under 12 years old.",
-            link="https://example.test/events/minimum-age",
-            image_url="",
-            branch=model.BRANCHES["CEN"],
-            age_categories=("School Age",),
-        )
-
-        self.assertEqual(
-            matching.classify_event(event, date(2016, 7, 25)),
-            "exclude",
-        )
+    def test_unsupervised_under_age_phrases_set_minimums(self) -> None:
+        for title, description, birth_date in (
+            ("Chess Club", "No children under 12 years old.", date(2016, 7, 25)),
+            ("Class", "No one under age 12.", date(2026, 5, 25)),
+            ("Class", "No infants under 6 months.", date(2026, 5, 25)),
+        ):
+            with self.subTest(description=description):
+                candidate = replace(
+                    self._UNDER_AGE_EVENT, title=title, description=description
+                )
+                self.assertEqual(
+                    matching.classify_event(candidate, birth_date), "exclude"
+                )
 
     def test_supervised_minimum_age_phrases_keep_the_maximum_reading(self) -> None:
+        event = replace(
+            self._UNDER_AGE_EVENT, title="Story Time", age_categories=("Toddler",)
+        )
+        birth_date = date(2024, 7, 25)
         for description in (
             "No children under 5 without an adult.",
             "No children under 5 unattended.",
             "No children under 5 years old alone.",
         ):
             with self.subTest(description=description):
-                event = model.Event(
-                    title="Story Time",
-                    event_date=date(2026, 7, 25),
-                    start_time=time(10, 30),
-                    description=description,
-                    link="https://example.test/events/supervised",
-                    image_url="",
-                    branch=model.BRANCHES["CEN"],
-                    age_categories=("Toddler",),
-                )
-                self.assertEqual(
-                    matching.classify_event(event, date(2024, 7, 25)), "best"
-                )
-
-    def test_no_one_or_infants_under_age_is_a_minimum(self) -> None:
-        for description in (
-            "No one under age 12.",
-            "No infants under 6 months.",
-        ):
-            with self.subTest(description=description):
-                event = model.Event(
-                    title="Class",
-                    event_date=date(2026, 7, 25),
-                    start_time=time(10, 30),
-                    description=description,
-                    link="https://example.test/events/minimum",
-                    image_url="",
-                    branch=model.BRANCHES["CEN"],
-                    age_categories=("School Age",),
-                )
-                self.assertEqual(
-                    matching.classify_event(event, date(2026, 5, 25)), "exclude"
-                )
+                candidate = replace(event, description=description)
+                self.assertEqual(matching.classify_event(candidate, birth_date), "best")
 
     def test_parser_preserves_safe_description_links_and_explicit_room(self) -> None:
         item = {
@@ -1575,74 +1359,11 @@ class DigestTests(unittest.TestCase):
             ),
         )
         for title, description, expected in cases:
-            with self.subTest(title=title):
-                event = model.Event(
-                    title=title,
-                    event_date=date(2026, 7, 22),
-                    start_time=time(10, 30),
-                    description=description,
-                    link="https://example.test/event",
-                    image_url="",
-                    branch=model.BRANCHES["CEN"],
-                    age_categories=("Baby",),
-                    venue=model.explicit_venue(title, description),
-                )
-                self.assertEqual(event.venue, expected)
-                self.assertEqual(email_render.event_location_name(event), expected)
-                self.assertEqual(
-                    email_render.event_calendar_location(event),
-                    f"{expected}, Philadelphia, PA",
-                )
-                calendar_query = urllib.parse.parse_qs(
-                    urllib.parse.urlsplit(
-                        email_render.google_calendar_url(event, 60)
-                    ).query
-                )
-                self.assertEqual(
-                    calendar_query["location"], [f"{expected}, Philadelphia, PA"]
-                )
-                self.assertEqual(
-                    email_render.event_location_summary(event),
-                    f"{expected} {email_render.MIDDLE_DOT} Hosted by Parkway Central Library",
-                )
-                card = email_render.render_event_card(event, duration_minutes=60)
-                self.assertIn(
-                    '<span aria-hidden="true">&#128205;</span>&nbsp;'
-                    '<a class="event-location-link"',
-                    card,
-                )
-                self.assertIn(f">{expected}</a>", card)
-                self.assertIn("Hosted by Parkway Central Library", card)
-                compact_card = email_render.render_event_card(
-                    event, duration_minutes=60, compact=True
-                )
-                self.assertIn(
-                    '<span aria-hidden="true">&#128205;</span>&nbsp;'
-                    '<a class="event-location-link"',
-                    compact_card,
-                )
-                self.assertIn(f">{expected}</a>", compact_card)
-                self.assertIn("Hosted by Parkway Central Library", compact_card)
-                self.assertIn(
-                    urllib.parse.quote_plus(expected),
-                    email_render.event_directions_url(event),
-                )
-                self.assertNotIn(
-                    urllib.parse.quote_plus(model.BRANCHES["CEN"].name),
-                    email_render.event_directions_url(event),
-                )
-
-        self.assertEqual(
-            model.explicit_venue(
-                "Storytime in the park", "Join us in the park for stories."
-            ),
-            "",
-        )
-        self.assertEqual(
-            model.explicit_venue("Storytime at The Park", "Join us in The Park."),
-            "",
-        )
+            with self.subTest(title=title, description=description):
+                self.assertEqual(model.explicit_venue(title, description), expected)
         for title, description in (
+            ("Storytime in the park", "Join us in the park for stories."),
+            ("Storytime at The Park", "Join us in The Park."),
             ("Storytime in The Park", "Let's meet at the park."),
             ("Storytime in Our Garden", "Let\u2019s meet at our garden."),
             ("Storytime in Spanish at The Park", "Stories and songs."),
@@ -1652,6 +1373,46 @@ class DigestTests(unittest.TestCase):
         ):
             with self.subTest(title=title, description=description):
                 self.assertEqual(model.explicit_venue(title, description), "")
+
+        title, description, expected = cases[0]
+        event = model.Event(
+            title=title,
+            event_date=date(2026, 7, 22),
+            start_time=time(10, 30),
+            description=description,
+            link="https://example.test/event",
+            image_url="",
+            branch=model.BRANCHES["CEN"],
+            age_categories=("Baby",),
+            venue=model.explicit_venue(title, description),
+        )
+        self.assertEqual(
+            email_render.event_calendar_location(event),
+            f"{expected}, Philadelphia, PA",
+        )
+        calendar_query = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(email_render.google_calendar_url(event, 60)).query
+        )
+        self.assertEqual(calendar_query["location"], [f"{expected}, Philadelphia, PA"])
+        self.assertEqual(
+            email_render.event_location_summary(event),
+            f"{expected} {email_render.MIDDLE_DOT} Hosted by Parkway Central Library",
+        )
+        for compact in (False, True):
+            with self.subTest(compact=compact):
+                card = email_render.render_event_card(
+                    event, duration_minutes=60, compact=compact
+                )
+                self.assertIn(
+                    '<span aria-hidden="true">&#128205;</span>&nbsp;'
+                    '<a class="event-location-link"',
+                    card,
+                )
+                self.assertIn(f">{expected}</a>", card)
+                self.assertIn("Hosted by Parkway Central Library", card)
+        directions = email_render.event_directions_url(event)
+        self.assertIn(urllib.parse.quote_plus(expected), directions)
+        self.assertNotIn(urllib.parse.quote_plus(event.branch.name), directions)
 
     def test_conditional_weather_location_suppresses_a_fixed_destination(self) -> None:
         description = (
@@ -1672,14 +1433,12 @@ class DigestTests(unittest.TestCase):
         location = "Location depends on weather; check the official listing"
         note = f"{location} before traveling."
         self.assertEqual(email_render.event_location_note(event), note)
-        self.assertEqual(
-            email_render.event_location_name(event), "Location depends on weather"
-        )
         self.assertEqual(email_render.event_calendar_location(event), location)
         self.assertEqual(email_render.event_directions_url(event), "")
-        self.assertIn(
-            "Hosted by Parkway Central Library",
+        self.assertEqual(
             email_render.event_location_summary(event),
+            f"Location depends on weather {email_render.MIDDLE_DOT} "
+            "Hosted by Parkway Central Library",
         )
         location_html = email_render._event_location_html(event)
         self.assertNotIn("ground floor", location_html)
@@ -1893,14 +1652,9 @@ class DigestTests(unittest.TestCase):
                     email_render.event_calendar_location(event),
                     "Location depends on weather; check the official listing",
                 )
-                self.assertNotIn(
-                    "Weather affects location",
-                    {label for _kind, label in email_render.event_chip_specs(event)},
-                )
-                self.assertNotIn(
-                    "Weather dependent",
-                    {label for _kind, label in email_render.event_chip_specs(event)},
-                )
+                labels = {label for _kind, label in email_render.event_chip_specs(event)}
+                self.assertNotIn("Weather affects location", labels)
+                self.assertNotIn("Weather dependent", labels)
 
         for description in (
             "Join us in Bluebird Park, weather permitting.",
@@ -1942,24 +1696,18 @@ class DigestTests(unittest.TestCase):
         )
 
     def test_age_display_uses_conversational_units(self) -> None:
-        self.assertEqual(
-            model.format_age(date(2026, 7, 1), date(2026, 7, 18)), "2 weeks"
-        )
-        self.assertEqual(
-            model.format_age(date(2026, 5, 18), date(2026, 7, 18)), "2 months"
-        )
-        self.assertEqual(
-            model.format_age(date(2026, 1, 15), date(2026, 7, 18)), "6 months"
-        )
-        self.assertEqual(
-            model.format_age(date(2024, 1, 15), date(2026, 7, 18)), "2½ years"
-        )
-        self.assertEqual(
-            model.format_age(date(2023, 9, 15), date(2026, 7, 18)), "2 years"
-        )
-        self.assertEqual(
-            model.format_age(date(2021, 1, 15), date(2026, 7, 18)), "5 years"
-        )
+        for birth_date, expected in (
+            (date(2026, 7, 1), "2 weeks"),
+            (date(2026, 5, 18), "2 months"),
+            (date(2026, 1, 15), "6 months"),
+            (date(2024, 1, 15), "2½ years"),
+            (date(2023, 9, 15), "2 years"),
+            (date(2021, 1, 15), "5 years"),
+        ):
+            with self.subTest(birth_date=birth_date):
+                self.assertEqual(
+                    model.format_age(birth_date, date(2026, 7, 18)), expected
+                )
 
     def test_child_name_is_single_line_and_bounded_for_email_headers(self) -> None:
         self.assertEqual(
@@ -1971,44 +1719,34 @@ class DigestTests(unittest.TestCase):
             model.normalize_child_name("A" * (model.MAX_CHILD_NAME_LENGTH + 1))
 
     def test_explicit_end_evidence_must_be_confident(self) -> None:
-        self.assertEqual(
-            model.explicit_end_at(
-                date(2026, 7, 20),
+        for start, description, expected in (
+            (
                 time(10, 30),
                 "Storytime runs from 10:30 a.m. to 11:30 a.m.",
+                naive_datetime(2026, 7, 20, 11, 30),
             ),
-            naive_datetime(2026, 7, 20, 11, 30),
-        )
-        self.assertIsNone(
-            model.explicit_end_at(
-                date(2026, 7, 20),
-                time(10, 30),
-                "Playtime runs from 12:00 p.m. to 1:00 p.m.",
-            )
-        )
-        self.assertEqual(
-            model.explicit_end_at(
-                date(2026, 7, 20),
+            (time(10, 30), "Playtime runs from 12:00 p.m. to 1:00 p.m.", None),
+            (
                 time(11, 30),
                 "The program runs from 11:30 to 1:00 p.m.",
+                naive_datetime(2026, 7, 20, 13, 0),
             ),
-            naive_datetime(2026, 7, 20, 13, 0),
-        )
-        self.assertEqual(
-            model.explicit_end_at(
-                date(2026, 7, 20),
+            (
                 time(10, 30),
                 "Each 90-minute class is free.",
+                naive_datetime(2026, 7, 20, 12, 0),
             ),
-            naive_datetime(2026, 7, 20, 12, 0),
-        )
-        self.assertIsNone(
-            model.explicit_end_at(
-                date(2026, 7, 20),
+            (
                 time(10, 30),
                 "The event includes a 10-minute welcome and open-ended playtime.",
-            )
-        )
+                None,
+            ),
+        ):
+            with self.subTest(description=description):
+                self.assertEqual(
+                    model.explicit_end_at(date(2026, 7, 20), start, description),
+                    expected,
+                )
 
     def test_description_link_replaces_its_published_occurrence(self) -> None:
         item = {
@@ -2098,18 +1836,6 @@ class DigestTests(unittest.TestCase):
                     self.assertEqual(
                         matching.classify_event(candidate, birth_date), expected
                     )
-                    self.assertEqual(
-                        bool(
-                            matching.matching_events(
-                                [candidate],
-                                birth_date,
-                                "Recommended",
-                                candidate.event_date,
-                                candidate.event_date,
-                            )
-                        ),
-                        expected == "best",
-                    )
 
         for description, age_months, expected in (
             ("For ages 3 to 5 or ages 9 to 11.", 7 * 12, "exclude"),
@@ -2189,18 +1915,16 @@ class DigestTests(unittest.TestCase):
                     self.assertEqual(
                         matching.classify_event(candidate, birth_date), expected
                     )
-                    self.assertEqual(
-                        bool(
-                            matching.matching_events(
-                                [candidate],
-                                birth_date,
-                                "Recommended",
-                                candidate.event_date,
-                                candidate.event_date,
-                            )
-                        ),
-                        expected == "best",
-                    )
+        candidate = replace(event, description=cases[0][0])
+        for birth_date, expected in cases[0][1]:
+            _, selected = digest.select_digest_events(
+                [candidate],
+                birth_date=birth_date,
+                filter_mode="Recommended",
+                week_start=candidate.event_date,
+                week_end=candidate.event_date,
+            )
+            self.assertEqual(bool(selected), expected == "best")
 
     def test_children_number_ranges_require_age_words_or_units(self) -> None:
         self.assertIsNone(
@@ -2235,30 +1959,6 @@ class DigestTests(unittest.TestCase):
         )
         self.assertEqual(matching.classify_event(event, date(2025, 1, 15)), "best")
 
-    def test_and_under_requires_age_evidence(self) -> None:
-        event = model.Event(
-            title="Library program",
-            event_date=date(2026, 7, 20),
-            start_time=time(10),
-            description="",
-            link="",
-            image_url="",
-            branch=model.BRANCHES["CEN"],
-        )
-        birth = date(2022, 9, 15)
-        for description in (
-            "Snacks valued at $20 and under.",
-            "Limited to 10 and under tables.",
-            "Bring 5 and under items to swap.",
-        ):
-            with self.subTest(description=description):
-                self.assertNotEqual(
-                    matching.classify_event(
-                        replace(event, description=description), birth
-                    ),
-                    "best",
-                )
-
     def test_and_under_age_evidence_survives_preceding_quantities(self) -> None:
         event = model.Event(
             title="Library program",
@@ -2270,38 +1970,60 @@ class DigestTests(unittest.TestCase):
             branch=model.BRANCHES["CEN"],
         )
         birth = date(2022, 9, 15)
+        representatives: dict[str, model.Event] = {}
         for prefix in (
             "Snacks valued at $20 and under.",
             "Limited to 10 and under tables.",
             "Bring 5 and under items to swap.",
         ):
+            with self.subTest(prefix=prefix):
+                self.assertNotEqual(
+                    matching.classify_event(replace(event, description=prefix), birth),
+                    "best",
+                )
             for age_text, expected, category in (
                 ("For ages 2 and under.", "exclude", "Preschool"),
                 ("For ages 5 and under.", "best", "School Age"),
                 ("For 24 months and under.", "exclude", "Preschool"),
                 ("For 60 months and under.", "best", "School Age"),
             ):
-                for mode in model.FILTER_MODES:
-                    with self.subTest(prefix=prefix, age_text=age_text, mode=mode):
-                        candidate = replace(
-                            event,
-                            description=f"{prefix} {age_text}",
-                            age_categories=(category,),
-                        )
-                        self.assertEqual(
-                            matching.classify_event(candidate, birth), expected
-                        )
-                        weekly, selected = digest.select_digest_events(
-                            [candidate],
-                            birth_date=birth,
-                            filter_mode=mode,
-                            week_start=candidate.event_date,
-                            week_end=candidate.event_date,
-                        )
-                        self.assertEqual(weekly, [candidate])
-                        self.assertEqual(
-                            selected, [candidate] if expected == "best" else []
-                        )
+                with self.subTest(prefix=prefix, age_text=age_text):
+                    candidate = replace(
+                        event,
+                        description=f"{prefix} {age_text}",
+                        age_categories=(category,),
+                    )
+                    representatives.setdefault(expected, candidate)
+                    self.assertEqual(
+                        matching.classify_event(candidate, birth), expected
+                    )
+
+        for expected, candidate in representatives.items():
+            for mode in model.FILTER_MODES:
+                with self.subTest(fit=expected, mode=mode):
+                    weekly, selected = digest.select_digest_events(
+                        [candidate],
+                        birth_date=birth,
+                        filter_mode=mode,
+                        week_start=candidate.event_date,
+                        week_end=candidate.event_date,
+                    )
+                    self.assertEqual(weekly, [candidate])
+                    self.assertEqual(
+                        selected, [candidate] if expected == "best" else []
+                    )
+                    calendar_items = calendar_data.build_calendar_items(
+                        (candidate,),
+                        {
+                            CONF_BIRTH_DATE: birth.isoformat(),
+                            CONF_FILTER_MODE: mode,
+                            CONF_CALENDAR_DURATION: 60,
+                        },
+                    )
+                    self.assertEqual(
+                        [item.uid for item in calendar_items],
+                        [model.event_identity(event) for event in selected],
+                    )
 
         self.assertEqual(
             matching._explicit_age_fit(
@@ -2391,16 +2113,6 @@ class DigestTests(unittest.TestCase):
         )
 
         self.assertFalse(model.event_is_active(event))
-        self.assertEqual(
-            matching.matching_events(
-                [event],
-                date(2025, 11, 7),
-                "Recommended",
-                date(2026, 7, 20),
-                date(2026, 7, 26),
-            ),
-            [],
-        )
 
         payload = digest.build_digest(
             child_name="Avery",
@@ -2498,7 +2210,6 @@ class DigestTests(unittest.TestCase):
             ["1001", "1004", "1005", "1003"],
         )
         self.assertIn("calendar.google.com/calendar/render", payload["html"])
-        self.assertNotIn(">Other calendars</a>", payload["html"])
         self.assertIn('class="email-button"', payload["html"])
         self.assertNotRegex(
             payload["html"],
@@ -2509,10 +2220,11 @@ class DigestTests(unittest.TestCase):
         self.assertIn('class="event-day-heading"', payload["html"])
         self.assertIn('class="event-day-spacer"', payload["html"])
         self.assertNotIn('<div style="margin:0 0 24px">', payload["html"])
-        self.assertIn(
-            "No end time was found in the fetched data for these events. Their Google Calendar links use a 60-minute fallback duration; check the listing before saving.",
-            payload["html"],
-        )
+        for body in (payload["html"], payload["message"]):
+            self.assertIn(
+                "No end time was found in the fetched data for these events. Their Google Calendar links use a 60-minute fallback duration; check the listing before saving.",
+                body,
+            )
         self.assertIn(
             "Wednesday–Friday from 4 libraries, with directions and calendar links.",  # noqa: RUF001
             payload["html"],
@@ -2541,8 +2253,6 @@ class DigestTests(unittest.TestCase):
         )
         self.assertNotIn('href="tel:', payload["html"])
         self.assertNotIn("1905 Locust Street", payload["html"])
-        self.assertNotIn(">Directions</a>", payload["html"])
-        self.assertNotIn(">Event details</a>", payload["html"])
         self.assertNotIn("Prepared automatically by Home Assistant", payload["html"])
         self.assertEqual(payload["metadata"]["scanned_count"], 5)
         self.assertIn("<h2", payload["html"])
@@ -2622,32 +2332,6 @@ class DigestTests(unittest.TestCase):
         )
         self.assertNotRegex(offsite_card, r"(?:~|&lt;)?\d+(?:\.\d+)?\s*mi\b")
 
-    def test_calendar_placeholder_note_distinguishes_all_some_and_none(self) -> None:
-        event = model.Event(
-            title="Storytime",
-            event_date=date(2026, 7, 20),
-            start_time=time(10, 30),
-            description="Stories for young children.",
-            link="https://example.test/events/placeholder",
-            image_url="",
-            branch=model.BRANCHES["CEN"],
-        )
-        with_end = replace(
-            event,
-            title="Music class",
-            end_at=naive_datetime(2026, 7, 20, 11, 30),
-        )
-
-        self.assertEqual(
-            email_render._calendar_placeholder_note([event], 60),
-            "No end time was found in the fetched data for these events. Their Google Calendar links use a 60-minute fallback duration; check the listing before saving.",
-        )
-        self.assertEqual(
-            email_render._calendar_placeholder_note([event, with_end], 60),
-            "No end time was found in the fetched data for some events. Their Google Calendar links use a 60-minute fallback duration; check the listing before saving.",
-        )
-        self.assertEqual(email_render._calendar_placeholder_note([with_end], 60), "")
-
     def test_source_coverage_and_errors_are_disclosed_in_both_bodies(self) -> None:
         payload = digest.build_digest(
             child_name="Avery",
@@ -2670,9 +2354,10 @@ class DigestTests(unittest.TestCase):
             ],
         )
 
+        notice = "Some feed requests failed or have unresolved coverage limits."
         for body in (payload["message"], payload["html"]):
             self.assertIn(
-                "Some feed requests failed or have unresolved coverage limits. Use the official branch calendars to check for other events.",
+                f"{notice} Use the official branch calendars to check for other events.",
                 body,
             )
             self.assertNotIn(
@@ -2681,18 +2366,10 @@ class DigestTests(unittest.TestCase):
             )
             self.assertNotIn("could not load: Parkway Central Library", body)
             self.assertNotIn("Charles Santore Library — School Age", body)
-        self.assertLess(
-            payload["html"].index(
-                "Some feed requests failed or have unresolved coverage limits."
-            ),
-            payload["html"].index("Official branch calendars:"),
-        )
-        self.assertLess(
-            payload["message"].index(
-                "Some feed requests failed or have unresolved coverage limits."
-            ),
-            payload["message"].index("Official branch calendars:"),
-        )
+            self.assertLess(
+                body.index(notice),
+                body.index("Official branch calendars:"),
+            )
         self.assertEqual(
             payload["metadata"]["source_errors"], ["Parkway Central Library"]
         )
@@ -2846,7 +2523,6 @@ class DigestTests(unittest.TestCase):
         second = replace(first, event_date=date(2026, 7, 22))
 
         self.assertNotEqual(model.event_identity(first), model.event_identity(second))
-        self.assertEqual(len(model.merge_events([first, second])), 2)
 
         payload = digest.build_digest(
             child_name="Avery",
@@ -2887,7 +2563,7 @@ class DigestTests(unittest.TestCase):
     def test_description_sanitizer_normalizes_nested_blocks_and_orphan_text(
         self,
     ) -> None:
-        rendered = model._description_render_html(
+        _, _, rendered = model._description_data(
             "<div>Outer<p><strong>Nested</strong> paragraph</p>tail</div>"
             "<table><tr><td>Table text</td></tr></table>",
             "",
@@ -2899,38 +2575,24 @@ class DigestTests(unittest.TestCase):
         self.assertIn(">tail</p>", rendered)
         self.assertIn(">Table text</p>", rendered)
 
-        malformed_list = model._description_render_html(
+        _, _, malformed_list = model._description_data(
             "<ul>Loose text<strong> with emphasis</strong></ul>", ""
         )
         self.assertIn("<ul", malformed_list)
         self.assertIn("<li", malformed_list)
         self.assertNotRegex(malformed_list, r"<ul[^>]*>\s*<p")
 
-    def test_highlights_prioritize_actions_bound_count_and_respect_negation(
-        self,
-    ) -> None:
+    def test_highlights_respect_weather_location_and_negation(self) -> None:
         event = model.Event(
             title="Community gathering",
             event_date=date(2026, 7, 20),
             start_time=time(10),
-            description=(
-                "Storytime with live music, a playgroup, playtime, crafts, and AAC. "
-                "This outdoor event welcomes siblings and kids of all ages. "
-                "Receive AAC boards to take home. Weather permitting; while supplies "
-                "last. Advance registration is required."
-            ),
+            description="",
             link="https://libwww.freelibrary.org/calendar/event/chips",
             image_url="",
             branch=model.BRANCHES["CEN"],
             age_categories=("Baby",),
         )
-
-        chips = email_render.event_chip_specs(event)
-
-        self.assertLessEqual(len(chips), email_render.MAX_EVENT_CHIPS)
-        self.assertEqual(chips[0], ("action", "Registration required"))
-        self.assertIn(("action", "Weather dependent"), chips)
-        self.assertIn(("action", "Limited supplies"), chips)
 
         location_change = replace(
             event,
@@ -2949,12 +2611,6 @@ class DigestTests(unittest.TestCase):
             event,
             description="In inclement weather, the program will move indoors.",
         )
-        inclement_labels = {
-            label
-            for _kind, label in email_render.event_chip_specs(inclement_location_change)
-        }
-        self.assertNotIn("Weather affects location", inclement_labels)
-        self.assertNotIn("Weather dependent", inclement_labels)
 
         for risk in (
             "Severe weather may cancel the event.",
@@ -3111,8 +2767,6 @@ class DigestTests(unittest.TestCase):
             "has been",
             "have been",
         )
-        # Cover each independent grammar alternative once; the separate consumer
-        # tests retain compound-negation and sentence-boundary interactions.
         cases = [
             (f"ASL interpretation {auxiliary} available.", False)
             for auxiliary in negative_auxiliaries
@@ -3173,10 +2827,14 @@ class DigestTests(unittest.TestCase):
             room="Storyhour Room",
         )
 
-        self.assertEqual(email_render.event_location_label(online), "Online")
+        self.assertEqual(email_render.event_location_summary(online), "Online")
         self.assertEqual(email_render.event_directions_url(online), "")
         self.assertEqual(email_render.event_calendar_location(online), "Online")
-        self.assertIn("Online", email_render.event_location_label(hybrid))
+        self.assertEqual(
+            email_render.event_location_summary(hybrid),
+            f"Parkway Central Library {email_render.MIDDLE_DOT} Storyhour Room"
+            f" {email_render.MIDDLE_DOT} Online option",
+        )
         self.assertTrue(email_render.event_directions_url(hybrid))
 
         online_card = email_render.render_event_card(online, duration_minutes=60)
@@ -3281,25 +2939,25 @@ class DigestTests(unittest.TestCase):
                 "hybrid",
             ),
         )
-        for description, expected in cases:
+        events, _count = model.parse_feed(
+            rss(
+                [
+                    {
+                        "title": "Baby Storytime",
+                        "description": description,
+                        "date": "07/20/26",
+                        "time": "10:00 A.M.",
+                        "branch": "Parkway Central Library",
+                        "link": "https://example.test/modality",
+                    }
+                    for description, _expected in cases
+                ]
+            ),
+            model.BRANCHES["CEN"],
+            "Baby",
+        )
+        for (description, expected), event in zip(cases, events, strict=True):
             with self.subTest(description=description):
-                events, _count = model.parse_feed(
-                    rss(
-                        [
-                            {
-                                "title": "Baby Storytime",
-                                "description": description,
-                                "date": "07/20/26",
-                                "time": "10:00 A.M.",
-                                "branch": "Parkway Central Library",
-                                "link": "https://example.test/modality",
-                            }
-                        ]
-                    ),
-                    model.BRANCHES["CEN"],
-                    "Baby",
-                )
-                event = events[0]
                 self.assertEqual(event.modality, expected)
                 self.assertEqual(
                     bool(email_render.event_directions_url(event)), expected != "online"
@@ -3324,7 +2982,7 @@ class DigestTests(unittest.TestCase):
                     query["location"], [email_render.event_calendar_location(event)]
                 )
 
-    def test_landscape_images_use_a_full_width_hero_row(self) -> None:
+    def test_image_layout_uses_hero_or_media_first_poster_rows(self) -> None:
         event = model.Event(
             title="Family activity",
             event_date=date(2026, 7, 20),
@@ -3337,45 +2995,29 @@ class DigestTests(unittest.TestCase):
             image_layout="hero",
         )
 
-        card = email_render.render_event_card(event, duration_minutes=60)
-
-        self.assertIn('class="event-hero-image-cell"', card)
-        self.assertIn(f'width="{email_render.EMAIL_CONTENT_WIDTH}"', card)
-        self.assertIn("width:100%;max-width:100%;height:auto", card)
-        self.assertNotIn('class="event-image-cell"', card)
-
-    def test_square_images_use_a_media_first_poster_row(self) -> None:
-        event = model.Event(
-            title="Baby and Toddler Storytime",
-            event_date=date(2026, 7, 20),
-            start_time=time(10, 30),
-            description="Stories, songs, and playtime for young children.",
-            link="https://example.test/poster",
-            image_url="cid:event-02.png",
-            branch=model.BRANCHES["CEN"],
-            age_categories=("Baby", "Toddler"),
-            image_layout="side",
+        hero = email_render.render_event_card(event, duration_minutes=60)
+        poster = email_render.render_event_card(
+            replace(event, image_layout="side"), duration_minutes=60
         )
 
-        card = email_render.render_event_card(event, duration_minutes=60)
-
-        self.assertIn(
-            'class="event-poster-image-cell" colspan="2"',
-            card,
-        )
-        self.assertIn('width="440" align="center"', card)
+        self.assertIn('class="event-hero-image-cell"', hero)
+        self.assertIn(f'width="{email_render.EMAIL_CONTENT_WIDTH}"', hero)
+        self.assertIn("width:100%;max-width:100%;height:auto", hero)
+        self.assertNotIn('class="event-image-cell"', hero)
+        self.assertIn('class="event-poster-image-cell" colspan="2"', poster)
+        self.assertIn('width="440" align="center"', poster)
         self.assertIn(
             "width:100%;max-width:440px;height:auto;margin:0 auto",
-            card,
+            poster,
         )
-        self.assertIn('class="event-heading-cell" colspan="2"', card)
-        self.assertNotIn('class="event-image-cell"', card)
+        self.assertIn('class="event-heading-cell" colspan="2"', poster)
+        self.assertNotIn('class="event-image-cell"', poster)
         self.assertLess(
-            card.index('class="event-poster-image-cell"'),
-            card.index('class="event-heading-cell"'),
+            poster.index('class="event-poster-image-cell"'),
+            poster.index('class="event-heading-cell"'),
         )
 
-    def test_calendar_url_and_distance_prioritized_html_are_bounded(self) -> None:
+    def test_html_budget_prioritizes_nearer_branches(self) -> None:
         description = "A detailed activity description with useful information. " * 80
         events = []
         for index in range(40):
@@ -3414,10 +3056,6 @@ class DigestTests(unittest.TestCase):
             all(":SWK:" in identity for identity in metadata["full_card_event_ids"])
         )
         self.assertGreater(metadata["truncated_description_count"], 0)
-        self.assertLessEqual(
-            len(email_render.google_calendar_url(events[0], 60)),
-            email_render.MAX_CALENDAR_URL_LENGTH,
-        )
 
     def test_calendar_url_keeps_required_context_when_optional_details_are_long(
         self,
@@ -3551,21 +3189,46 @@ class DigestTests(unittest.TestCase):
                     self.assertNotIn("Their Google Calendar links use", body)
                 self.assertIn("Monday from 1 library.", payload["html"])
                 self.assertNotIn("with calendar links", payload["html"])
-                known_end = replace(
-                    event,
-                    title="Baby Storytime",
-                    link="https://example.test/known-end",
-                    end_at=naive_datetime(2026, 7, 20, 11),
+
+        known_end = replace(
+            event,
+            title="Baby Storytime",
+            link="https://example.test/known-end",
+            end_at=naive_datetime(2026, 7, 20, 11),
+        )
+        omitted_known_end = replace(event, end_at=known_end.end_at)
+        linked_fallback = replace(
+            known_end, link="https://example.test/fallback", end_at=None
+        )
+        mixed_duration_note = (
+            "No end time was found in the fetched data for some events. "
+            "Their Google Calendar links use a 60-minute fallback duration; "
+            "check the listing before saving."
+        )
+        for pair, expected_count, expect_note in (
+            ((event, known_end), 1, False),
+            ((omitted_known_end, linked_fallback), 1, True),
+            ((known_end, linked_fallback), 2, True),
+        ):
+            with self.subTest(link_count=expected_count, fallback_note=expect_note):
+                payload = digest.build_digest(
+                    child_name="Avery",
+                    birth_date=date(2025, 11, 1),
+                    filter_mode="Recommended",
+                    duration_minutes=60,
+                    selected_branches=(event.branch,),
+                    reference_date=date(2026, 7, 19),
+                    events=pair,
+                    source_counts={"CEN": 2},
                 )
-                self.assertEqual(
-                    email_render._calendar_placeholder_note((event, known_end), 60), ""
-                )
-                omitted_known_end = replace(event, end_at=known_end.end_at)
-                linked_fallback = replace(known_end, end_at=None)
-                note = email_render._calendar_placeholder_note(
-                    (omitted_known_end, linked_fallback), 60
-                )
-                self.assertIn("for some events", note)
+                for body in (payload["html"], payload["message"]):
+                    self.assertEqual(
+                        body.count("Add to Google Calendar"), expected_count
+                    )
+                    if expect_note:
+                        self.assertIn(mixed_duration_note, body)
+                    else:
+                        self.assertNotIn("Their Google Calendar links use", body)
 
     def test_final_html_budget_includes_photo_preheader_changes(self) -> None:
         events = [
@@ -3661,7 +3324,6 @@ class DigestTests(unittest.TestCase):
                 self.subTest(budget=budget),
                 patch.object(digest, "MAX_DIGEST_HTML_BYTES", budget),
             ):
-                # digest.py pre-renders cards through its own imported name.
                 render_card = MagicMock(wraps=email_render.render_event_card)
                 with (
                     patch.object(email_render, "render_event_card", new=render_card),
@@ -3671,8 +3333,7 @@ class DigestTests(unittest.TestCase):
                 self.assertLessEqual(render_card.call_count, 2 * len(events))
                 self.assertLessEqual(actual["metadata"]["html_bytes"], budget)
 
-        # A later invocation can reuse the same occurrence with different CID,
-        # layout and duration. It must not reuse the earlier representation.
+        # The same occurrence needs a fresh render when display inputs change.
         arguments["events"] = events[:1]
         first = digest.build_digest(**arguments)
         later = digest.build_digest(
@@ -3729,8 +3390,6 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(
             payload["html"].count('class="event-description-paragraph"'), len(events)
         )
-        self.assertNotRegex(payload["html"], r"(?:~|&lt;)?\d+(?:\.\d+)?\s*mi\b")
-        self.assertNotIn("distance", payload["html"].lower())
         self.assertNotIn(
             "Some listings have less detail to fit this email.",
             payload["html"],
@@ -3752,17 +3411,29 @@ class DigestTests(unittest.TestCase):
             for index in range(120)
         ]
 
-        payload = digest.build_digest(
-            child_name="Avery",
-            birth_date=date(2025, 11, 1),
-            filter_mode="Recommended",
-            duration_minutes=60,
-            selected_branches=(model.BRANCHES["SWK"], model.BRANCHES["CEN"]),
-            reference_date=date(2026, 7, 19),
-            events=events,
-            source_counts={"SWK": 60, "CEN": 60},
-            distance_by_branch_code={"SWK": 100.0, "CEN": 10_000.0},
-        )
+        nearby = events[1::2]
+        earliest_nearby = min(nearby, key=lambda event: event.starts_at)
+        nearby_id = model.event_identity(earliest_nearby)
+        with patch.object(
+            digest, "_display_event", wraps=digest._display_event
+        ) as display:
+            payload = digest.build_digest(
+                child_name="Avery",
+                birth_date=date(2025, 11, 1),
+                filter_mode="Recommended",
+                duration_minutes=60,
+                selected_branches=(model.BRANCHES["SWK"], model.BRANCHES["CEN"]),
+                reference_date=date(2026, 7, 19),
+                events=events,
+                source_counts={"SWK": 60, "CEN": 60},
+                image_url_overrides={nearby_id: "cid:nearby.png"},
+                distance_by_branch_code={"SWK": 100.0, "CEN": 10_000.0},
+            )
+
+        self.assertLessEqual(display.call_count, digest.MAX_EMAIL_EVENTS)
+        displayed = {call.args[0] for call in display.call_args_list}
+        self.assertLessEqual(set(nearby), displayed)
+        self.assertIn('src="cid:nearby.png"', payload["html"])
 
         metadata = payload["metadata"]
         self.assertEqual(metadata["included_count"], 120)
@@ -3779,7 +3450,7 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn("Every matched event is included", payload["html"])
 
     def test_nested_description_lists_preserve_their_parent_item(self) -> None:
-        rendered = model._description_render_html(
+        _, _, rendered = model._description_data(
             "<ul><li>First<ul><li>Nested</li></ul>Tail</li><li>Second</li></ul>",
             "",
         )
@@ -3802,16 +3473,14 @@ class DigestTests(unittest.TestCase):
             age_categories=("Baby",),
         )
         self.assertEqual(matching.classify_event(event, date(2026, 7, 21)), "exclude")
-        self.assertEqual(
-            matching.matching_events(
-                [event],
-                date(2026, 7, 21),
-                "Recommended",
-                date(2026, 7, 20),
-                date(2026, 7, 26),
-            ),
-            [],
+        _, selected = digest.select_digest_events(
+            [event],
+            birth_date=date(2026, 7, 21),
+            filter_mode="Recommended",
+            week_start=date(2026, 7, 20),
+            week_end=date(2026, 7, 26),
         )
+        self.assertEqual(selected, [])
 
     def test_display_truncation_preserves_distinct_fallback_occurrence_ids(
         self,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
@@ -17,10 +17,8 @@ from homeassistant.util import dt as dt_util
 
 from .api import (
     OFFICIAL_EVENT_TYPES,
-    RSS_ITEM_LIMIT,
     SOURCE_ERROR_EXPANSION_TIMEOUT,
     SOURCE_ERROR_REQUEST_FAILED,
-    SOURCE_ERROR_UNEXPECTED,
     TYPE_SHARD_BLOCKER_CAPPED,
     TYPE_SHARD_BLOCKER_PARSE_INCOMPLETE,
     TYPE_SHARD_BLOCKER_UNORDERED,
@@ -49,14 +47,10 @@ from .model import (
 _LOGGER = logging.getLogger(__name__)
 SOURCE_AGE_HORIZON = timedelta(days=90)
 MAX_TYPE_EXPANSIONS_PER_REFRESH = 12
-# One expansion's 19 requests already fill the 8 request slots; a second fills
-# the last partial round (about 4.75 rounds for two against 6 in sequence), so 2
-# is a pipelining choice, not an optimum. Each expansion's timeout starts once it
-# holds a slot, and every expansion ends by TOTAL_TYPE_EXPANSION_TIMEOUT_SECONDS
-# after the phase starts, which keeps the base-feed phase (80 s or more) plus
-# expansions under REQUEST_REFRESH_TIMEOUT_SECONDS.
+# A second expansion fills spare HTTP slots in the first one's final round.
 MAX_CONCURRENT_TYPE_EXPANSIONS = 2
 TYPE_EXPANSION_TIMEOUT_SECONDS = 90
+# Leave time for base feed requests within the shared refresh wait.
 TOTAL_TYPE_EXPANSION_TIMEOUT_SECONDS = 300
 MAX_TYPE_FAILURE_EXAMPLES = 3
 EXPEDITED_RETRY_SECONDS = 5 * 60
@@ -102,20 +96,48 @@ def _type_shard_blocker_description(blocker: TypeShardBlocker) -> str:
     return f"{blocker.event_type} did not expose a usable coverage boundary"
 
 
-def _type_shard_integrity_blockers(
-    feed: BranchFeed,
-) -> tuple[TypeShardBlocker, ...]:
-    """Return successful type feeds whose evidence is operationally unusable."""
+def _feed_failure_reason(feed: BranchFeed, *, expansion_suffix: str = "") -> str | None:
+    """Describe failed base-feed parsing or unusable type expansion."""
 
-    return tuple(
+    if feed.parsed_count != feed.source_count:
+        return (
+            f"published {feed.source_count} items but only "
+            f"{feed.parsed_count} could be parsed"
+        )
+    if not feed.ordered:
+        return "was not ordered by event date"
+    if feed.type_shard_failures:
+        return (
+            f"event-type expansion failed for {len(feed.type_shard_failures)} "
+            f"official feeds{expansion_suffix}"
+        )
+    integrity_blockers = [
         blocker
         for blocker in feed.type_shard_blockers
         if blocker.reason in TYPE_SHARD_INTEGRITY_BLOCKERS
-    )
+    ]
+    if integrity_blockers:
+        examples = "; ".join(
+            _type_shard_blocker_description(blocker)
+            for blocker in integrity_blockers[:MAX_TYPE_FAILURE_EXAMPLES]
+        )
+        return (
+            f"event-type expansion returned unusable evidence for "
+            f"{len(integrity_blockers)} official feeds ({examples}){expansion_suffix}"
+        )
+    return None
 
 
-def _type_expansion_limitation_reason(feed: BranchFeed, end_date: date) -> str:
-    """Explain why a healthy type expansion could not prove the target horizon."""
+def _feed_limitation_reason(feed: BranchFeed, end_date: date) -> str:
+    """Describe incomplete coverage from a healthy feed."""
+
+    if not feed.type_shards_queried:
+        # An uncovered, fully parsed feed holds at least RSS_ITEM_LIMIT events.
+        assert feed.last_event_date is not None
+        return (
+            f"reached its {feed.source_count}-item limit through "
+            f"{_month_day(feed.last_event_date)}"
+        )
 
     reasons = [
         _type_shard_blocker_description(blocker)
@@ -130,7 +152,8 @@ def _type_expansion_limitation_reason(feed: BranchFeed, end_date: date) -> str:
         reasons.append("the official event types did not recover every base-feed item")
     if not reasons:
         return (
-            f"coverage through {_month_day(end_date)} could not be proven "
+            f"remained limited because coverage through {_month_day(end_date)} "
+            "could not be proven "
             f"after querying {feed.type_shards_queried} official event types"
         )
     if feed.expanded_through is not None:
@@ -138,16 +161,9 @@ def _type_expansion_limitation_reason(feed: BranchFeed, end_date: date) -> str:
             f"coverage is proven through {_month_day(feed.expanded_through)}"
         )
     return (
-        "; ".join(reasons)
-        + f"; proving coverage through {_month_day(end_date)} requires "
-        "later complete publisher evidence"
+        f"remained limited because {'; '.join(reasons)}; proving coverage "
+        f"through {_month_day(end_date)} requires later complete publisher evidence"
     )
-
-
-def source_key(branch: Branch, age_category: str) -> str:
-    """Return a stable key for one branch feed."""
-
-    return f"{branch.code}:{age_category}"
 
 
 def source_label(key: str) -> str:
@@ -158,7 +174,7 @@ def source_label(key: str) -> str:
 
 
 def source_keys_for_window(
-    keys: Sequence[str],
+    keys: Iterable[str],
     birth_date: date,
     start_date: date,
     end_date: date,
@@ -167,18 +183,6 @@ def source_keys_for_window(
 
     categories = set(age_categories_for_window(birth_date, start_date, end_date))
     return [key for key in keys if key.split(":", 1)[1] in categories]
-
-
-def supplemental_source_keys(
-    keys: Sequence[str],
-    birth_date: date,
-    start_date: date,
-    end_date: date,
-) -> list[str]:
-    """Return source keys used for inclusive discovery beyond the current age."""
-
-    relevant = set(age_categories_for_window(birth_date, start_date, end_date))
-    return [key for key in keys if key.split(":", 1)[1] not in relevant]
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,19 +273,16 @@ def type_expansion_source_keys(
         )
     )
     child_months = age_in_months(birth_date, next_week_start(today))
-    age_window_by_category = {
-        category: (minimum, maximum)
-        for category, minimum, maximum in AGE_CATEGORY_WINDOWS
-    }
 
     def expansion_priority(key: str) -> tuple[bool, float, int, str]:
         branch_code, category = key.split(":", 1)
-        minimum, maximum = age_window_by_category[category]
+        category_order = AGE_CATEGORY_ORDER[category]
+        _, minimum, maximum = AGE_CATEGORY_WINDOWS[category_order]
         distance = max(minimum - child_months, child_months - maximum, 0)
         return (
             category not in current_categories,
             distance,
-            AGE_CATEGORY_ORDER[category],
+            category_order,
             branch_code,
         )
 
@@ -291,7 +292,6 @@ def type_expansion_source_keys(
                 key
                 for key, feed in statuses.items()
                 if feed.type_shards_queried == 0
-                and feed.source_count >= RSS_ITEM_LIMIT
                 and feed.parsed_count == feed.source_count
                 and feed.ordered
                 and not feed.covers_through(coverage_end)
@@ -417,50 +417,18 @@ def coverage_warnings(
 
     warnings: list[str] = []
     relevant_keys = source_keys_for_window(
-        tuple(data.source_statuses), birth_date, start_date, end_date
+        data.source_statuses, birth_date, start_date, end_date
     )
+    unproven_suffix = f"; later events through {_month_day(end_date)} may be missing"
     for key in relevant_keys:
         feed = data.source_statuses[key]
         if feed.covers_through(end_date):
             continue
         label = source_label(key)
-        if feed.parsed_count != feed.source_count:
-            warnings.append(
-                f"{label} published {feed.source_count} items but only "
-                f"{feed.parsed_count} could be parsed"
-            )
-        elif not feed.ordered:
-            warnings.append(f"{label} was not ordered by event date")
-        elif feed.type_shard_failures:
-            warnings.append(
-                f"{label} event-type expansion failed for "
-                f"{len(feed.type_shard_failures)} official feeds; later events "
-                f"through {_month_day(end_date)} may be missing"
-            )
-        elif integrity_blockers := _type_shard_integrity_blockers(feed):
-            examples = "; ".join(
-                _type_shard_blocker_description(blocker)
-                for blocker in integrity_blockers[:MAX_TYPE_FAILURE_EXAMPLES]
-            )
-            warnings.append(
-                f"{label} event-type expansion returned unusable evidence for "
-                f"{len(integrity_blockers)} official feeds ({examples}); later events "
-                f"through {_month_day(end_date)} may be missing"
-            )
-        elif feed.type_shards_queried:
-            warnings.append(
-                f"{label} remained limited because "
-                f"{_type_expansion_limitation_reason(feed, end_date)}; later events "
-                f"through {_month_day(end_date)} may be missing"
-            )
-        else:
-            # An uncovered, fully parsed feed holds at least RSS_ITEM_LIMIT events.
-            assert feed.last_event_date is not None
-            warnings.append(
-                f"{label} reached its {feed.source_count}-item limit through "
-                f"{_month_day(feed.last_event_date)}; later events "
-                f"through {_month_day(end_date)} may be missing"
-            )
+        reason = _feed_failure_reason(feed, expansion_suffix=unproven_suffix)
+        if reason is None:
+            reason = _feed_limitation_reason(feed, end_date) + unproven_suffix
+        warnings.append(f"{label} {reason}")
     return warnings
 
 
@@ -472,54 +440,21 @@ def supplemental_coverage(
 ) -> tuple[list[str], list[str]]:
     """Return supplemental-age failures separately from feed-cap limitations."""
 
+    relevant = set(age_categories_for_window(birth_date, start_date, end_date))
     failures = [
-        f"{source_label(key)} could not be loaded: "
-        f"{source_error_description(data.source_errors[key])}"
-        for key in supplemental_source_keys(
-            tuple(data.source_errors), birth_date, start_date, end_date
-        )
+        f"{source_label(key)} could not be loaded: {source_error_description(error)}"
+        for key, error in data.source_errors.items()
+        if key.split(":", 1)[1] not in relevant
     ]
     limitations: list[str] = []
-    for key in supplemental_source_keys(
-        tuple(data.source_statuses), birth_date, start_date, end_date
-    ):
-        feed = data.source_statuses[key]
-        if feed.parsed_count != feed.source_count:
-            failures.append(
-                f"{source_label(key)} published {feed.source_count} items but only "
-                f"{feed.parsed_count} could be parsed"
-            )
-        elif not feed.ordered:
-            failures.append(f"{source_label(key)} was not ordered by event date")
-        elif feed.type_shard_failures:
-            failures.append(
-                f"{source_label(key)} event-type expansion failed for "
-                f"{len(feed.type_shard_failures)} official feeds"
-            )
-        elif integrity_blockers := _type_shard_integrity_blockers(feed):
-            examples = "; ".join(
-                _type_shard_blocker_description(blocker)
-                for blocker in integrity_blockers[:MAX_TYPE_FAILURE_EXAMPLES]
-            )
-            failures.append(
-                f"{source_label(key)} event-type expansion returned unusable "
-                f"evidence for {len(integrity_blockers)} official feeds ({examples})"
-            )
+    for key, feed in data.source_statuses.items():
+        if key.split(":", 1)[1] in relevant:
+            continue
+        if (reason := _feed_failure_reason(feed)) is not None:
+            failures.append(f"{source_label(key)} {reason}")
         elif not feed.covers_through(end_date):
-            if feed.type_shards_queried:
-                limitation = (
-                    "remained limited because "
-                    f"{_type_expansion_limitation_reason(feed, end_date)}"
-                )
-            else:
-                # An uncovered, fully parsed feed holds at least RSS_ITEM_LIMIT events.
-                assert feed.last_event_date is not None
-                limitation = (
-                    f"reached its {feed.source_count}-item limit through "
-                    f"{_month_day(feed.last_event_date)}"
-                )
             limitations.append(
-                f"{source_label(key)} {limitation}"
+                f"{source_label(key)} {_feed_limitation_reason(feed, end_date)}"
                 "; later broadly inclusive events may be missing"
             )
     return failures, limitations
@@ -641,45 +576,39 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             today,
             today + SOURCE_AGE_HORIZON,
         )
-        requests = tuple(
-            (branch, age_category)
+        requests = {
+            f"{branch.code}:{age_category}": (branch, age_category)
             for branch in self.branches
             for age_category in age_categories
-        )
-        requested_source_keys = tuple(
-            source_key(branch, age_category) for branch, age_category in requests
-        )
+        }
+        requested_source_keys = tuple(requests)
         results = await asyncio.gather(
             *(
                 self._client.async_fetch_feed(branch, age_category)
-                for branch, age_category in requests
+                for branch, age_category in requests.values()
             ),
             return_exceptions=True,
         )
         statuses: dict[str, BranchFeed] = {}
         errors: dict[str, str] = {}
-        retryable_failure_keys: set[str] = set()
+        retryable_failure_count = 0
         for key, result in zip(requested_source_keys, results, strict=True):
             if isinstance(result, asyncio.CancelledError):
                 raise result
-            if isinstance(result, BaseException):
-                errors[key] = source_error_category(result)
-                if (
-                    isinstance(result, LibraryApiError)
-                    and result.category == SOURCE_ERROR_REQUEST_FAILED
-                    and result.retryable
-                ):
-                    retryable_failure_keys.add(key)
+            if isinstance(result, BranchFeed):
+                statuses[key] = result
                 continue
-            feed = result
-            if not isinstance(feed, BranchFeed):
-                errors[key] = SOURCE_ERROR_UNEXPECTED
-                continue
-            statuses[key] = feed
+            errors[key] = source_error_category(result)
+            if (
+                isinstance(result, LibraryApiError)
+                and result.category == SOURCE_ERROR_REQUEST_FAILED
+                and result.retryable
+            ):
+                retryable_failure_count += 1
 
         if not statuses:
             self._notify_consecutive_failure_attempt = not self.last_update_success
-            all_failures_retryable = len(retryable_failure_keys) == len(requests)
+            all_failures_retryable = retryable_failure_count == len(requests)
             schedule_expedited_retry = (
                 all_failures_retryable
                 and not self._complete_failure_streak
@@ -691,7 +620,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                 completed_at=completed_at,
                 source_keys=requested_source_keys,
                 source_errors=errors,
-                retryable_failure_count=len(retryable_failure_keys),
+                retryable_failure_count=retryable_failure_count,
                 expedited_retry_scheduled=schedule_expedited_retry,
             )
             raise UpdateFailed(
@@ -702,7 +631,6 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                 ),
             )
 
-        request_by_key = dict(zip(requested_source_keys, requests, strict=True))
         expansion_keys = type_expansion_source_keys(
             statuses,
             self.birth_date,
@@ -717,7 +645,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             *(
                 async_expand_source(
                     self._client,
-                    *request_by_key[key],
+                    *requests[key],
                     statuses[key],
                     coverage_end,
                     expansion_slots=expansion_slots,
@@ -730,23 +658,20 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         for key, result in zip(expansion_keys, expanded_results, strict=True):
             if isinstance(result, asyncio.CancelledError):
                 raise result
-            if isinstance(result, BaseException):
-                category = source_error_category(result)
-                _LOGGER.warning("Unable to expand %s (%s)", source_label(key), category)
-                statuses[key] = replace(
-                    statuses[key],
-                    type_shards_queried=len(OFFICIAL_EVENT_TYPES),
-                    type_shard_failures=(category,),
-                )
-                continue
             if isinstance(result, BranchFeed):
                 statuses[key] = result
                 continue
-            _LOGGER.warning("Unexpected expansion response from %s", source_label(key))
+            category = source_error_category(result)
+            if isinstance(result, BaseException):
+                _LOGGER.warning("Unable to expand %s (%s)", source_label(key), category)
+            else:
+                _LOGGER.warning(
+                    "Unexpected expansion response from %s", source_label(key)
+                )
             statuses[key] = replace(
                 statuses[key],
                 type_shards_queried=len(OFFICIAL_EVENT_TYPES),
-                type_shard_failures=(SOURCE_ERROR_UNEXPECTED,),
+                type_shard_failures=(category,),
             )
 
         events = [event for feed in statuses.values() for event in feed.events]
@@ -755,10 +680,9 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             key=lambda event: (event.starts_at, event.branch.name, event.title)
         )
         successful_branches = {key.split(":", 1)[0] for key in statuses}
+        event_counts = Counter(event.branch.code for event in merged_events)
         counts = {
-            branch.code: sum(
-                event.branch.code == branch.code for event in merged_events
-            )
+            branch.code: event_counts[branch.code]
             for branch in self.branches
             if branch.code in successful_branches
         }
@@ -768,7 +692,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             completed_at=completed_at,
             source_keys=requested_source_keys,
             source_errors=errors,
-            retryable_failure_count=len(retryable_failure_keys),
+            retryable_failure_count=retryable_failure_count,
             expedited_retry_scheduled=False,
         )
         return LibraryData(
@@ -797,6 +721,9 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                     id(update_callback),
                     self.name,
                 )
+
+
+type LibraryConfigEntry = ConfigEntry[LibraryDataCoordinator]
 
 
 def coordinator_error_category(error: BaseException | None) -> str | None:

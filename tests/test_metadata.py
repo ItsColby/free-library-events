@@ -8,14 +8,13 @@ import re
 import tomllib
 import unittest
 from pathlib import Path
+from runpy import run_path
 
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components/free_library_events"
 
 
 def _json_file(path: Path) -> dict[str, object]:
-    """Load one product-owned JSON metadata file."""
-
     return json.loads(path.read_text(encoding="utf-8"))
 
 
@@ -53,15 +52,9 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         self.assertEqual(minimum, _exact_core_pin("ha-current"))
         self.assertIn(minimum, (ROOT / "README.md").read_text(encoding="utf-8"))
 
-    def integration_source(self) -> str:
-        return "\n".join(
-            path.read_text(encoding="utf-8")
-            for path in sorted(INTEGRATION.glob("*.py"))
-        )
-
-    def translation_keys(self, source: str, exception_types: set[str]) -> set[str]:
+    def translation_keys(self, source: ast.AST, exception_types: set[str]) -> set[str]:
         keys: set[str] = set()
-        for node in ast.walk(ast.parse(source)):
+        for node in ast.walk(source):
             if not (
                 isinstance(node, ast.Raise)
                 and isinstance(node.exc, ast.Call)
@@ -78,21 +71,23 @@ class HomeAssistantMetadataTests(unittest.TestCase):
             keys.add(translation_key.value)
         return keys
 
-    def test_user_visible_action_exceptions_are_translated(self) -> None:
-        init_text = self.integration_source()
+    def test_user_visible_exceptions_are_translated(self) -> None:
+        source = ast.parse(
+            "\n".join(
+                path.read_text(encoding="utf-8")
+                for path in sorted(INTEGRATION.glob("*.py"))
+            )
+        )
         strings = _json_file(INTEGRATION / "translations/en.json")
         exception_keys = self.translation_keys(
-            init_text, {"HomeAssistantError", "ServiceValidationError"}
+            source, {"HomeAssistantError", "ServiceValidationError"}
         )
         self.assertTrue(exception_keys)
-        self.assertTrue(exception_keys <= set(strings["exceptions"]))
-
-    def test_coordinator_failures_are_translated(self) -> None:
-        coordinator_text = self.integration_source()
-        strings = _json_file(INTEGRATION / "translations/en.json")
-        translated_failures = self.translation_keys(coordinator_text, {"UpdateFailed"})
+        translated_failures = self.translation_keys(source, {"UpdateFailed"})
         self.assertIn("library_source_update_failed", translated_failures)
-        self.assertTrue(translated_failures <= set(strings["exceptions"]))
+        self.assertTrue(
+            exception_keys | translated_failures <= set(strings["exceptions"])
+        )
 
     def test_service_metadata_has_translations_and_current_icons(self) -> None:
         services_text = (INTEGRATION / "services.yaml").read_text(encoding="utf-8")
@@ -163,16 +158,7 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         self.assertEqual(set(), keys - translated)
 
     def test_copied_limits_match_their_constants(self) -> None:
-        source = (INTEGRATION / "const.py").read_text(encoding="utf-8")
-        namespace: dict[str, object] = {}
-        exec(  # noqa: S102 - evaluates this repository's own constants
-            "\n".join(
-                line
-                for line in source.splitlines()
-                if re.match(r"(MIN|MAX)_(CALENDAR|SCAN|WEBCAL)\w* = ", line)
-            ),
-            namespace,
-        )
+        namespace = run_path(str(INTEGRATION / "const.py"))
         minutes = f"{namespace['MIN_CALENDAR_DURATION']} to {namespace['MAX_CALENDAR_DURATION']} minutes"
         seconds = f"{namespace['MIN_SCAN_INTERVAL']} to {namespace['MAX_SCAN_INTERVAL']} seconds"
         translations = _json_file(INTEGRATION / "translations/en.json")

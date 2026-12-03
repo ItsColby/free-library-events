@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.mime.image import MIMEImage
 from pathlib import Path
+from stat import S_ISREG
 from uuid import uuid4
 
 import aiohttp
@@ -78,24 +79,11 @@ class _ImageDownloadError(ValueError):
         self.allow_remote_fallback = allow_remote_fallback
 
 
-def _unique_image_requests(events: Sequence[Event]) -> list[tuple[str, str]]:
-    """Return unique image URL and title pairs in digest order."""
-
-    requests: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for event in events:
-        source_url = clean_image_url(event.image_url)
-        if source_url and source_url not in seen:
-            seen.add(source_url)
-            requests.append((source_url, event.title))
-    return requests
-
-
 def _image_extension(content: bytes) -> str:
     """Return an email-safe extension after stdlib MIME signature detection."""
 
     try:
-        subtype = MIMEImage(content).get_content_subtype()
+        subtype = MIMEImage(content, _encoder=lambda _: None).get_content_subtype()
     except TypeError:
         return ""
     return SUBTYPE_EXTENSIONS.get(subtype, "")
@@ -143,8 +131,6 @@ def _image_dimensions(content: bytes, extension: str) -> tuple[int, int] | None:
             offset += 2
             if marker in {0xD8, 0xD9}:
                 continue
-            if offset + 2 > len(content):
-                break
             segment_length = int.from_bytes(content[offset : offset + 2], "big")
             if segment_length < 2 or offset + segment_length > len(content):
                 break
@@ -257,7 +243,11 @@ async def async_download_event_images(
 ) -> ImageDownloadBatch:
     """Download a bounded set of unique images used by the selected events."""
 
-    requests = _unique_image_requests(events)
+    requests_by_url: dict[str, str] = {}
+    for event in events:
+        if source_url := clean_image_url(event.image_url):
+            requests_by_url.setdefault(source_url, event.title)
+    requests = list(requests_by_url.items())
     attempted = requests[:MAX_EMBEDDED_IMAGES]
     semaphore = asyncio.Semaphore(MAX_IMAGE_REQUEST_CONCURRENCY)
     results = await asyncio.gather(
@@ -317,7 +307,7 @@ def store_downloaded_images(
     root_directory: Path,
     batch: ImageDownloadBatch,
 ) -> StoredImageBundle:
-    """Store a download batch in one integration-owned run directory."""
+    """Store downloaded images in an integration-owned run directory."""
 
     if not batch.images:
         return StoredImageBundle({}, (), None)
@@ -351,47 +341,35 @@ def store_downloaded_images(
     )
 
 
-def remove_stored_image_run(run_directory: Path) -> None:
-    """Remove exactly one integration-owned image run."""
+def remove_stored_image_run(
+    run_directory: Path, cutoff_timestamp: float | None = None
+) -> None:
+    """Remove an owned image run whose marker satisfies the optional cutoff."""
 
     if not _RUN_DIRECTORY_PATTERN.fullmatch(run_directory.name):
         return
-    if not (run_directory / _MANAGED_MARKER).is_file():
+    try:
+        marker = (run_directory / _MANAGED_MARKER).stat()
+    except OSError, ValueError:
         return
-    shutil.rmtree(run_directory, ignore_errors=True)
-    with contextlib.suppress(OSError):
-        run_directory.parent.rmdir()
+    if S_ISREG(marker.st_mode) and (
+        cutoff_timestamp is None or marker.st_mtime < cutoff_timestamp
+    ):
+        shutil.rmtree(run_directory, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            run_directory.parent.rmdir()
 
 
-def _image_directory_children(root_directory: Path) -> tuple[Path, ...]:
-    """Snapshot stored paths, skipping unavailable or concurrently removed roots."""
+def purge_stored_image_runs(
+    root_directory: Path, cutoff_timestamp: float | None = None
+) -> None:
+    """Remove owned image runs, optionally only those older than a cutoff."""
 
     try:
-        return tuple(root_directory.iterdir())
+        candidates = tuple(root_directory.iterdir())
     except OSError:
-        return ()
-
-
-def purge_stored_image_runs(root_directory: Path) -> None:
-    """Remove every image run previously owned by this integration."""
-
-    for candidate in _image_directory_children(root_directory):
-        if candidate.is_dir():
-            remove_stored_image_run(candidate)
-    with contextlib.suppress(OSError):
-        root_directory.rmdir()
-
-
-def purge_stale_image_runs(root_directory: Path, cutoff_timestamp: float) -> None:
-    """Remove integration-owned image runs created before a cutoff."""
-
-    for candidate in _image_directory_children(root_directory):
-        marker = candidate / _MANAGED_MARKER
-        try:
-            is_stale = marker.is_file() and marker.stat().st_mtime < cutoff_timestamp
-        except OSError:
-            continue
-        if is_stale:
-            remove_stored_image_run(candidate)
+        candidates = ()
+    for candidate in candidates:
+        remove_stored_image_run(candidate, cutoff_timestamp)
     with contextlib.suppress(OSError):
         root_directory.rmdir()

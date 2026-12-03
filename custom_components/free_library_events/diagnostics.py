@@ -12,12 +12,12 @@ from .api import BranchFeed
 from .config import entry_config
 from .const import CONF_BIRTH_DATE, CONF_CHILD_NAME, CONF_WEBCAL_NAME
 from .coordinator import (
+    LibraryConfigEntry,
     LibraryDataCoordinator,
     coordinator_error_category,
     source_label,
     type_shard_blocker_data,
 )
-from .runtime import LibraryConfigEntry
 
 TO_REDACT = {CONF_CHILD_NAME, CONF_BIRTH_DATE, CONF_WEBCAL_NAME}
 

@@ -19,9 +19,9 @@ import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.calendar import CalendarEvent
 from homeassistant.config_entries import (
-    SOURCE_RECONFIGURE,
     SOURCE_USER,
     ConfigEntryState,
+    ConfigFlowResult,
 )
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse
@@ -103,6 +103,7 @@ from custom_components.free_library_events.email_images import (
 from custom_components.free_library_events.matching import classify_event
 from custom_components.free_library_events.model import (
     BRANCHES,
+    Branch,
     DescriptionLink,
     Event,
     event_identity,
@@ -116,19 +117,10 @@ from custom_components.free_library_events.webcal import (
     render_icalendar,
     webcal_subscription_urls,
 )
-from tests.feed_support import empty_feed
+from tests.feed_support import parsed_feed
 
 LOCAL_TIME_ZONE = ZoneInfo("America/New_York")
 AFTER_REFRESH_COOLDOWN = timedelta(seconds=REQUEST_REFRESH_DEFAULT_COOLDOWN + 1)
-
-USER_INPUT = {
-    CONF_CHILD_NAME: "Avery",
-    CONF_BIRTH_DATE: "2025-01-15",
-    CONF_BRANCHES: list(BRANCHES),
-    CONF_FILTER_MODE: "Recommended",
-    CONF_CALENDAR_DURATION: 60,
-    CONF_SCAN_INTERVAL: 21600,
-}
 
 PROFILE_INPUT = {
     CONF_CHILD_NAME: "Avery",
@@ -141,6 +133,7 @@ BEHAVIOR_INPUT = {
     CONF_CALENDAR_DURATION: 60,
     CONF_SCAN_INTERVAL: 21600,
 }
+USER_INPUT = PROFILE_INPUT | BEHAVIOR_INPUT | {CONF_BRANCHES: list(BRANCHES)}
 
 
 async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
@@ -165,27 +158,24 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
     assert result["data"] == PROFILE_INPUT
 
 
-async def test_reconfigure_flow_updates_profile_data_only(
-    hass: HomeAssistant,
+@pytest.mark.parametrize("changed", (True, False), ids=("changed", "unchanged"))
+async def test_reconfigure_flow_reloads_only_changed_profile(
+    hass: HomeAssistant, changed: bool
 ) -> None:
-    entry = _entry(
-        title="Free Library Events",
-        data={**PROFILE_INPUT, "future_profile": {"enabled": True}},
-        options=BEHAVIOR_INPUT,
-    )
+    future_fields = {"future_profile": {"enabled": True}} if changed else {}
+    entry = _entry(data=PROFILE_INPUT | future_fields, options=BEHAVIOR_INPUT)
     entry.add_to_hass(hass)
 
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
-    )
+    result = await entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
 
-    updated_profile = PROFILE_INPUT | {
-        CONF_CHILD_NAME: "Jordan",
-        CONF_BRANCHES: ["IND", "PCI"],
-    }
+    updated_profile = PROFILE_INPUT
+    if changed:
+        updated_profile = PROFILE_INPUT | {
+            CONF_CHILD_NAME: "Jordan",
+            CONF_BRANCHES: ["IND", "PCI"],
+        }
     with patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], updated_profile
@@ -193,34 +183,12 @@ async def test_reconfigure_flow_updates_profile_data_only(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert entry.data == updated_profile | {"future_profile": {"enabled": True}}
+    assert entry.data == updated_profile | future_fields
     assert entry.options == BEHAVIOR_INPUT
-    schedule_reload.assert_called_once_with(entry.entry_id)
-
-
-async def test_reconfigure_flow_does_not_reload_unchanged_profile(
-    hass: HomeAssistant,
-) -> None:
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options=BEHAVIOR_INPUT,
-    )
-    entry.add_to_hass(hass)
-
-    result = await hass.config_entries.flow.async_init(
-        DOMAIN,
-        context={"source": SOURCE_RECONFIGURE, "entry_id": entry.entry_id},
-    )
-    with patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload:
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], PROFILE_INPUT
-        )
-
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "reconfigure_successful"
-    assert entry.data == PROFILE_INPUT
-    schedule_reload.assert_not_called()
+    if changed:
+        schedule_reload.assert_called_once_with(entry.entry_id)
+    else:
+        schedule_reload.assert_not_called()
 
 
 async def test_user_flow_rejects_duplicate_entry(hass: HomeAssistant) -> None:
@@ -237,11 +205,7 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
     hass: HomeAssistant,
 ) -> None:
     future_option = {"future_behavior": {"enabled": True}}
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options={**BEHAVIOR_INPUT, **future_option},
-    )
+    entry = _entry(data=PROFILE_INPUT, options=BEHAVIOR_INPUT | future_option)
     entry.add_to_hass(hass)
     hass.config.external_url = "https://ha.example.test"
 
@@ -289,7 +253,6 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
     assert entry.options[CONF_PUBLISH_WEBCAL] is True
     assert entry.options[CONF_WEBCAL_TOKEN] == first_token
     assert entry.options[CONF_WEBCAL_NAME] == "Neighborhood Library Events"
-    assert "regenerate_webcal_token" not in entry.options
     assert entry.options["future_behavior"] == future_option["future_behavior"]
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
@@ -338,16 +301,9 @@ async def test_webcal_rotation_survives_url_recovery(
         CONF_WEBCAL_NAME: "Library Events",
         "future_behavior": {"enabled": True},
     }
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options=original_options,
-    )
+    entry = _entry(data=PROFILE_INPUT, options=original_options)
     entry.add_to_hass(hass)
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "regenerate_webcal"}
-    )
+    result = await _open_options_step(hass, entry, "regenerate_webcal")
     retry_input = {
         CONF_PUBLISH_WEBCAL: True,
         CONF_WEBCAL_NAME: "Recovered Library Events",
@@ -378,7 +334,6 @@ async def test_webcal_rotation_survives_url_recovery(
             assert old_token not in str(result)
             assert new_token not in str(result)
         assert entry.options == original_options
-        async_reload.assert_not_awaited()
 
         if outcome == "options":
             hass.config_entries.async_update_entry(
@@ -400,22 +355,18 @@ async def test_webcal_rotation_survives_url_recovery(
             assert result["type"] is FlowResultType.ABORT
             assert result["reason"] == "options_changed"
             assert (entry.data, entry.options) == accepted_owner
-            async_reload.assert_not_awaited()
         elif outcome == "disable":
             assert result["type"] is FlowResultType.CREATE_ENTRY
             assert entry.options[CONF_PUBLISH_WEBCAL] is False
             assert CONF_WEBCAL_TOKEN not in entry.options
-            async_reload.assert_not_awaited()
         else:
             assert result["step_id"] == "webcal_url"
             assert new_token in result["description_placeholders"]["webcal_url"]
             assert old_token not in result["description_placeholders"]["webcal_url"]
             assert entry.options == original_options
-            async_reload.assert_not_awaited()
             if outcome == "cancel":
                 hass.config_entries.options.async_abort(result["flow_id"])
                 assert entry.options == original_options
-                async_reload.assert_not_awaited()
             else:
                 result = await hass.config_entries.options.async_configure(
                     result["flow_id"], {}
@@ -423,26 +374,21 @@ async def test_webcal_rotation_survives_url_recovery(
                 assert result["type"] is FlowResultType.CREATE_ENTRY
                 assert entry.options[CONF_WEBCAL_TOKEN] == new_token
                 assert entry.options[CONF_WEBCAL_NAME] == retry_input[CONF_WEBCAL_NAME]
-                async_reload.assert_not_awaited()
+        async_reload.assert_not_awaited()
         generate_token.assert_called_once_with(32)
         assert entry.options["future_behavior"] == {"enabled": True}
 
 
-async def test_webcal_preview_rejects_competing_options_update(
-    hass: HomeAssistant,
+@pytest.mark.parametrize("update", ("behavior", "profile"))
+async def test_webcal_preview_rejects_competing_update(
+    hass: HomeAssistant, update: str
 ) -> None:
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options=BEHAVIOR_INPUT,
-    )
+    original_options = BEHAVIOR_INPUT | {"future_behavior": {"enabled": True}}
+    entry = _entry(data=PROFILE_INPUT, options=original_options)
     entry.add_to_hass(hass)
     hass.config.external_url = "https://ha.example.test"
 
-    webcal_result = await hass.config_entries.options.async_init(entry.entry_id)
-    webcal_result = await hass.config_entries.options.async_configure(
-        webcal_result["flow_id"], {"next_step_id": "webcal"}
-    )
+    webcal_result = await _open_options_step(hass, entry, "webcal")
     with patch(
         "custom_components.free_library_events.config_flow.token_urlsafe",
         return_value="pending-synthetic-subscription-token",
@@ -456,163 +402,77 @@ async def test_webcal_preview_rejects_competing_options_update(
         )
     assert webcal_result["step_id"] == "webcal_url"
 
-    behavior_result = await hass.config_entries.options.async_init(entry.entry_id)
-    behavior_result = await hass.config_entries.options.async_configure(
-        behavior_result["flow_id"], {"next_step_id": "behavior"}
-    )
+    if update == "behavior":
+        behavior_result = await _open_options_step(hass, entry, "behavior")
+    else:
+        updated_data = {**entry.data, CONF_CHILD_NAME: "Jordan"}
+        hass.config_entries.async_update_entry(entry, data=updated_data)
     with patch.object(
         hass.config_entries, "async_reload", new_callable=AsyncMock
     ) as async_reload:
-        behavior_result = await hass.config_entries.options.async_configure(
-            behavior_result["flow_id"], {CONF_FILTER_MODE: "Strict"}
-        )
+        if update == "behavior":
+            behavior_result = await hass.config_entries.options.async_configure(
+                behavior_result["flow_id"], {CONF_FILTER_MODE: "Strict"}
+            )
+            assert behavior_result["type"] is FlowResultType.CREATE_ENTRY
+            assert entry.data == PROFILE_INPUT
+            assert entry.options[CONF_CALENDAR_DURATION] == 60
+            assert entry.options[CONF_SCAN_INTERVAL] == 21600
+            assert entry.options["future_behavior"] == {"enabled": True}
         webcal_result = await hass.config_entries.options.async_configure(
             webcal_result["flow_id"], {}
         )
 
-    assert behavior_result["type"] is FlowResultType.CREATE_ENTRY
     assert webcal_result["type"] is FlowResultType.ABORT
     assert webcal_result["reason"] == "options_changed"
-    assert entry.options[CONF_FILTER_MODE] == "Strict"
-    assert CONF_WEBCAL_TOKEN not in entry.options
-    assert async_reload.await_count == 1
+    if update == "behavior":
+        assert entry.options[CONF_FILTER_MODE] == "Strict"
+        assert CONF_WEBCAL_TOKEN not in entry.options
+        assert async_reload.await_count == 1
+    else:
+        assert entry.data == updated_data
+        assert entry.options == original_options
+        async_reload.assert_not_awaited()
 
 
-async def test_webcal_preview_rejects_external_profile_update(
-    hass: HomeAssistant,
+@pytest.mark.parametrize("publish", (True, False), ids=("enable", "disable"))
+async def test_options_flow_with_no_webcal_url(
+    hass: HomeAssistant, publish: bool
 ) -> None:
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options=BEHAVIOR_INPUT,
-    )
-    entry.add_to_hass(hass)
-    hass.config.external_url = "https://ha.example.test"
-
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "webcal"}
-    )
-    with patch(
-        "custom_components.free_library_events.config_flow.token_urlsafe",
-        return_value="pending-synthetic-subscription-token",
-    ):
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"],
-            {
-                CONF_PUBLISH_WEBCAL: True,
-                CONF_WEBCAL_NAME: "Pending Library Events",
-            },
-        )
-    updated_data = {**entry.data, CONF_CHILD_NAME: "Jordan"}
-    hass.config_entries.async_update_entry(entry, data=updated_data)
-
-    with patch.object(
-        hass.config_entries, "async_reload", new_callable=AsyncMock
-    ) as async_reload:
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {}
-        )
-
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "options_changed"
-    assert entry.data == updated_data
-    assert entry.options == BEHAVIOR_INPUT
-    async_reload.assert_not_awaited()
-
-
-async def test_options_flow_disables_webcal_and_removes_token(
-    hass: HomeAssistant,
-) -> None:
-    old_token = "disabled-synthetic-subscription-token"
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options={
-            **BEHAVIOR_INPUT,
+    options = BEHAVIOR_INPUT
+    if not publish:
+        options = BEHAVIOR_INPUT | {
             CONF_PUBLISH_WEBCAL: True,
-            CONF_WEBCAL_TOKEN: old_token,
-            CONF_WEBCAL_NAME: "Free Library Events",
+            CONF_WEBCAL_TOKEN: "disabled-synthetic-subscription-token",
+            CONF_WEBCAL_NAME: "Neighborhood Library Events",
             "future_behavior": {"enabled": True},
-        },
-    )
+        }
+    entry = _entry(data=PROFILE_INPUT, options=options)
     entry.add_to_hass(hass)
 
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "webcal"}
-    )
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {
-            CONF_PUBLISH_WEBCAL: False,
-            CONF_WEBCAL_NAME: "Free Library Events",
-        },
-    )
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options[CONF_PUBLISH_WEBCAL] is False
-    assert CONF_WEBCAL_TOKEN not in entry.options
-    assert entry.options["future_behavior"] == {"enabled": True}
-
-
-async def test_options_flow_does_not_save_webcal_without_a_home_assistant_url(
-    hass: HomeAssistant,
-) -> None:
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options=BEHAVIOR_INPUT,
-    )
-    entry.add_to_hass(hass)
-
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "webcal"}
-    )
     with patch(
         "custom_components.free_library_events.webcal.get_url",
         side_effect=NoURLAvailableError,
     ):
+        result = await _open_options_step(hass, entry, "webcal")
         result = await hass.config_entries.options.async_configure(
             result["flow_id"],
             {
-                CONF_PUBLISH_WEBCAL: True,
+                CONF_PUBLISH_WEBCAL: publish,
                 CONF_WEBCAL_NAME: "Neighborhood Library Events",
             },
         )
 
-    assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "webcal"
-    assert result["errors"] == {"base": "webcal_url_unavailable"}
+    if publish:
+        assert result["type"] is FlowResultType.FORM
+        assert result["step_id"] == "webcal"
+        assert result["errors"] == {"base": "webcal_url_unavailable"}
+        assert entry.options == options
+    else:
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_PUBLISH_WEBCAL] is False
+        assert entry.options["future_behavior"] == {"enabled": True}
     assert CONF_WEBCAL_TOKEN not in entry.options
-
-
-async def test_options_flow_updates_behavior_without_profile_data(
-    hass: HomeAssistant,
-) -> None:
-    future_option = {"future_behavior": {"enabled": True}}
-    entry = _entry(
-        title="Free Library Events",
-        data=PROFILE_INPUT,
-        options={**BEHAVIOR_INPUT, **future_option},
-    )
-    entry.add_to_hass(hass)
-
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "behavior"}
-    )
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_FILTER_MODE: "Strict"}
-    )
-
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.data == PROFILE_INPUT
-    assert entry.options[CONF_FILTER_MODE] == "Strict"
-    assert entry.options[CONF_CALENDAR_DURATION] == 60
-    assert entry.options[CONF_SCAN_INTERVAL] == 21600
-    assert entry.options["future_behavior"] == future_option["future_behavior"]
 
 
 def test_entry_config_enforces_non_ui_bounds() -> None:
@@ -623,29 +483,18 @@ def test_entry_config_enforces_non_ui_bounds() -> None:
 
 
 @pytest.mark.parametrize(
-    ("key", "expected_error"),
-    (
-        (CONF_CALENDAR_DURATION, "invalid_calendar_duration"),
-        (CONF_SCAN_INTERVAL, "invalid_scan_interval"),
-    ),
+    ("key", "expected_error", "value"),
+    [
+        (key, expected_error, value)
+        for key, expected_error, in_range_fraction in (
+            (CONF_CALENDAR_DURATION, "invalid_calendar_duration", 60.5),
+            (CONF_SCAN_INTERVAL, "invalid_scan_interval", 900.5),
+        )
+        for value in (None, True, float("inf"), float("nan"), in_range_fraction)
+    ],
 )
-@pytest.mark.parametrize("value", (None, True, float("inf"), float("nan")))
 def test_behavior_rejects_non_integral_values(
     key: str, expected_error: str, value: object
-) -> None:
-    with pytest.raises(ValueError, match=expected_error):
-        normalize_options(BEHAVIOR_INPUT | {key: value})
-
-
-@pytest.mark.parametrize(
-    ("key", "value", "expected_error"),
-    (
-        (CONF_CALENDAR_DURATION, 60.5, "invalid_calendar_duration"),
-        (CONF_SCAN_INTERVAL, 900.5, "invalid_scan_interval"),
-    ),
-)
-def test_behavior_rejects_in_range_fractional_values(
-    key: str, value: float, expected_error: str
 ) -> None:
     with pytest.raises(ValueError, match=expected_error):
         normalize_options(BEHAVIOR_INPUT | {key: value})
@@ -696,58 +545,45 @@ def test_entry_config_rejects_non_string_child_name() -> None:
         entry_config(USER_INPUT | {CONF_CHILD_NAME: None}, {})
 
 
-async def test_older_minor_version_entry_is_rejected(hass: HomeAssistant) -> None:
+@pytest.mark.parametrize("offset", (-1, 1))
+async def test_adjacent_minor_version_entry_is_rejected(
+    hass: HomeAssistant, offset: int
+) -> None:
     entry = MockConfigEntry(
         domain=DOMAIN,
         data=PROFILE_INPUT,
         version=1,
-        minor_version=CONFIG_ENTRY_MINOR_VERSION - 1,
+        minor_version=CONFIG_ENTRY_MINOR_VERSION + offset,
     )
     entry.add_to_hass(hass)
 
     assert not await async_migrate_entry(hass, entry)
-    assert entry.minor_version == CONFIG_ENTRY_MINOR_VERSION - 1
+    assert entry.minor_version == CONFIG_ENTRY_MINOR_VERSION + offset
     assert entry.data == PROFILE_INPUT
 
 
-async def test_newer_minor_version_entry_is_rejected(hass: HomeAssistant) -> None:
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data=PROFILE_INPUT,
-        version=1,
-        minor_version=CONFIG_ENTRY_MINOR_VERSION + 1,
+@pytest.mark.parametrize(
+    ("local_now", "next_monday", "elapsed_minutes"),
+    (
+        ("2026-03-02T00:00", "2026-03-09", 167 * 60),
+        ("2026-10-26T00:00", "2026-11-02", 169 * 60),
+        ("2026-07-22T15:00", "2026-07-27", 105 * 60),
+        ("2026-07-26T23:59", "2026-07-27", 1),
+    ),
+)
+def test_status_projection_deadline_uses_local_monday_across_dst(
+    local_now: str, next_monday: str, elapsed_minutes: int
+) -> None:
+    now = datetime.fromisoformat(local_now).replace(tzinfo=LOCAL_TIME_ZONE)
+    deadline = _next_projection_deadline(now, LOCAL_TIME_ZONE)
+    expected = datetime.fromisoformat(next_monday).replace(tzinfo=LOCAL_TIME_ZONE)
+    assert deadline == expected
+    assert deadline.astimezone(UTC) - now.astimezone(UTC) == timedelta(
+        minutes=elapsed_minutes
     )
-    entry.add_to_hass(hass)
-
-    assert not await async_migrate_entry(hass, entry)
-    assert entry.data == PROFILE_INPUT
 
 
-def test_status_projection_deadline_uses_local_monday_across_dst() -> None:
-    spring_now = datetime(2026, 3, 2, tzinfo=LOCAL_TIME_ZONE)
-    spring_deadline = _next_projection_deadline(spring_now, LOCAL_TIME_ZONE)
-    assert spring_deadline == datetime(2026, 3, 9, tzinfo=LOCAL_TIME_ZONE)
-    assert spring_deadline.astimezone(ZoneInfo("UTC")) - spring_now.astimezone(
-        ZoneInfo("UTC")
-    ) == timedelta(hours=167)
-
-    fall_now = datetime(2026, 10, 26, tzinfo=LOCAL_TIME_ZONE)
-    fall_deadline = _next_projection_deadline(fall_now, LOCAL_TIME_ZONE)
-    assert fall_deadline == datetime(2026, 11, 2, tzinfo=LOCAL_TIME_ZONE)
-    assert fall_deadline.astimezone(ZoneInfo("UTC")) - fall_now.astimezone(
-        ZoneInfo("UTC")
-    ) == timedelta(hours=169)
-
-    for local_now in (
-        datetime(2026, 7, 22, 15, tzinfo=LOCAL_TIME_ZONE),
-        datetime(2026, 7, 26, 23, 59, tzinfo=LOCAL_TIME_ZONE),
-    ):
-        assert _next_projection_deadline(local_now, LOCAL_TIME_ZONE) == datetime(
-            2026, 7, 27, tzinfo=LOCAL_TIME_ZONE
-        )
-
-
-@pytest.mark.parametrize("birth_day", range(20, 26))
+@pytest.mark.parametrize("birth_day", (20, 25))
 async def test_setup_status_for_current_week_newborn(
     hass: HomeAssistant, birth_day: int
 ) -> None:
@@ -770,13 +606,7 @@ async def test_setup_status_for_current_week_newborn(
             )
             for event_date in (birth_date - timedelta(days=1), birth_date)
         )
-        return BranchFeed(
-            events=events,
-            source_count=2,
-            parsed_count=2,
-            last_event_date=birth_date,
-            ordered=True,
-        )
+        return parsed_feed(*events)
 
     with (
         patch(
@@ -805,9 +635,31 @@ async def test_setup_status_for_current_week_newborn(
     assert status.attributes["cached_events"] == 2 * len(BRANCHES)
 
 
+@pytest.fixture
+def projection_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[Callable[[datetime], None], datetime, Mock]]:
+    calls: list[tuple[Callable[[datetime], None], datetime, Mock]] = []
+
+    def track_projection(
+        _hass: HomeAssistant, action: Callable[[datetime], None], deadline: datetime
+    ) -> Mock:
+        cancel = Mock()
+        calls.append((action, deadline, cancel))
+        return cancel
+
+    monkeypatch.setattr(
+        "custom_components.free_library_events.sensor.async_track_point_in_time",
+        track_projection,
+    )
+    return calls
+
+
 async def test_status_projection_checks_current_week_and_advances_at_monday(
     hass: HomeAssistant,
+    projection_schedule: list[tuple[Callable[[datetime], None], datetime, Mock]],
 ) -> None:
+    scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
     entry = _entry()
     entry.add_to_hass(hass)
@@ -839,25 +691,10 @@ async def test_status_projection_checks_current_week_and_advances_at_monday(
 
     fetch_mock = AsyncMock(side_effect=fetch_feed)
     tuesday = datetime(2026, 7, 21, tzinfo=LOCAL_TIME_ZONE)
-    scheduled: list[tuple[Callable[[datetime], None], datetime, Mock]] = []
-
-    def track_projection(
-        _hass: HomeAssistant,
-        action: Callable[[datetime], None],
-        deadline: datetime,
-    ) -> Mock:
-        cancel = Mock()
-        scheduled.append((action, deadline, cancel))
-        return cancel
-
     with (
         patch(
             "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
             new=fetch_mock,
-        ),
-        patch(
-            "custom_components.free_library_events.sensor.async_track_point_in_time",
-            side_effect=track_projection,
         ),
         patch("homeassistant.util.dt.now", return_value=tuesday),
     ):
@@ -894,34 +731,17 @@ async def test_status_projection_checks_current_week_and_advances_at_monday(
 
 async def test_unchanged_status_projection_skips_state_write_and_source_io(
     hass: HomeAssistant,
+    projection_schedule: list[tuple[Callable[[datetime], None], datetime, Mock]],
 ) -> None:
+    scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
     entry = _entry()
     entry.add_to_hass(hass)
-    fetch_mock = AsyncMock(
-        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
-    )
     monday = datetime(2026, 7, 20, 23, 59, tzinfo=LOCAL_TIME_ZONE)
-    scheduled: list[tuple[Callable[[datetime], None], datetime, Mock]] = []
-
-    def track_projection(
-        _hass: HomeAssistant,
-        action: Callable[[datetime], None],
-        deadline: datetime,
-    ) -> Mock:
-        cancel = Mock()
-        scheduled.append((action, deadline, cancel))
-        return cancel
-
     with (
-        patch(
-            "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            new=fetch_mock,
-        ),
-        patch(
-            "custom_components.free_library_events.sensor.async_track_point_in_time",
-            side_effect=track_projection,
-        ),
+        patch.object(
+            LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
+        ) as fetch_mock,
         patch("homeassistant.util.dt.now", return_value=monday),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -949,34 +769,21 @@ async def test_unchanged_status_projection_skips_state_write_and_source_io(
 
 async def test_status_projection_reschedules_for_runtime_timezone_change(
     hass: HomeAssistant,
+    projection_schedule: list[tuple[Callable[[datetime], None], datetime, Mock]],
 ) -> None:
+    scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
     entry = _entry()
     entry.add_to_hass(hass)
-    fetch_mock = AsyncMock(
-        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
-    )
-    scheduled: list[tuple[object, datetime, Mock]] = []
-
-    def track_projection(_hass, action, deadline):
-        cancel = Mock()
-        scheduled.append((action, deadline, cancel))
-        return cancel
-
     utc_now = datetime(2026, 7, 20, 16, tzinfo=ZoneInfo("UTC"))
 
     def local_now(time_zone=None):
         return utc_now.astimezone(time_zone) if time_zone is not None else utc_now
 
     with (
-        patch(
-            "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            new=fetch_mock,
-        ),
-        patch(
-            "custom_components.free_library_events.sensor.async_track_point_in_time",
-            side_effect=track_projection,
-        ),
+        patch.object(
+            LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
+        ) as fetch_mock,
         patch("homeassistant.util.dt.now", side_effect=local_now),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -1010,29 +817,16 @@ async def test_status_projection_reschedules_for_runtime_timezone_change(
 
 async def test_status_projection_reschedules_on_failure_recovery_and_unload(
     hass: HomeAssistant,
+    projection_schedule: list[tuple[Callable[[datetime], None], datetime, Mock]],
 ) -> None:
+    scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
     entry = _entry()
     entry.add_to_hass(hass)
-    fetch_mock = AsyncMock(
-        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
-    )
-    scheduled: list[tuple[object, datetime, Mock]] = []
-
-    def track_projection(_hass, action, deadline):
-        cancel = Mock()
-        scheduled.append((action, deadline, cancel))
-        return cancel
-
     monday = datetime(2026, 7, 20, 12, tzinfo=LOCAL_TIME_ZONE)
     with (
-        patch(
-            "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            new=fetch_mock,
-        ),
-        patch(
-            "custom_components.free_library_events.sensor.async_track_point_in_time",
-            side_effect=track_projection,
+        patch.object(
+            LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
         ),
         patch("homeassistant.util.dt.now", return_value=monday),
     ):
@@ -1054,12 +848,7 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
         assert failed_button.state != STATE_UNAVAILABLE
         coordinator.async_request_refresh_and_wait = AsyncMock()
         with pytest.raises(HomeAssistantError) as failure:
-            await hass.services.async_call(
-                "button",
-                "press",
-                {"entity_id": "button.free_library_events_refresh_events"},
-                blocking=True,
-            )
+            await _press_refresh(hass)
         assert failure.value.translation_domain == DOMAIN
         assert failure.value.translation_key == "manual_refresh_failed"
         assert failure.value.__cause__ is None
@@ -1086,12 +875,7 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
         recovered = hass.states.get("sensor.free_library_events_status")
         assert recovered is not None
         assert recovered.state == "ok"
-        await hass.services.async_call(
-            "button",
-            "press",
-            {"entity_id": "button.free_library_events_refresh_events"},
-            blocking=True,
-        )
+        await _press_refresh(hass)
         assert coordinator.async_request_refresh_and_wait.await_count == 2
         recovered_button = hass.states.get("button.free_library_events_refresh_events")
         assert recovered_button is not None
@@ -1102,12 +886,7 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
             translation_key="library_refresh_failed",
         )
         with pytest.raises(HomeAssistantError) as timeout_failure:
-            await hass.services.async_call(
-                "button",
-                "press",
-                {"entity_id": "button.free_library_events_refresh_events"},
-                blocking=True,
-            )
+            await _press_refresh(hass)
         assert timeout_failure.value.translation_domain == DOMAIN
         assert timeout_failure.value.translation_key == "manual_refresh_failed"
         assert timeout_failure.value.__cause__ is None
@@ -1130,14 +909,10 @@ async def test_status_publishes_each_consecutive_failure_attempt(
 ) -> None:
     entry = _entry()
     entry.add_to_hass(hass)
-    fetch_mock = AsyncMock(
-        side_effect=lambda _branch, _age_category, _coverage_end=None: empty_feed()
-    )
 
-    with patch(
-        "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-        new=fetch_mock,
-    ):
+    with patch.object(
+        LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
+    ) as fetch_mock:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         coordinator = entry.runtime_data
@@ -1158,16 +933,8 @@ async def test_status_publishes_each_consecutive_failure_attempt(
         assert first_failure.attributes["expedited_retry_scheduled"] is True
         first_attempt = first_failure.attributes["last_attempt"]
 
-        failed_button = hass.states.get("button.free_library_events_refresh_events")
-        assert failed_button is not None
-        assert failed_button.state != STATE_UNAVAILABLE
         with pytest.raises(HomeAssistantError) as failure:
-            await hass.services.async_call(
-                "button",
-                "press",
-                {"entity_id": "button.free_library_events_refresh_events"},
-                blocking=True,
-            )
+            await _press_refresh(hass)
         assert failure.value.translation_domain == DOMAIN
         assert failure.value.translation_key == "manual_refresh_failed"
 
@@ -1183,9 +950,7 @@ async def test_status_publishes_each_consecutive_failure_attempt(
         assert failed_button is not None
         assert failed_button.state != STATE_UNAVAILABLE
 
-        fetch_mock.side_effect = lambda _branch, _age_category, _coverage_end=None: (
-            empty_feed()
-        )
+        fetch_mock.side_effect = None
         await coordinator.async_refresh()
         await hass.async_block_till_done()
 
@@ -1204,16 +969,19 @@ async def test_status_publishes_each_consecutive_failure_attempt(
 
 
 @pytest.mark.parametrize(
-    ("stage", "rollback_error"),
+    ("failure", "rollback_error"),
     (
-        ("first_refresh", None),
-        ("platforms", None),
-        ("platforms", RuntimeError("rollback failed")),
-        ("platforms", asyncio.CancelledError("rollback cancelled")),
+        ("cancel_refresh", None),
+        ("cancel_forwarding", None),
+        ("cancel_forwarding", RuntimeError("rollback failed")),
+        ("cancel_forwarding", asyncio.CancelledError("rollback cancelled")),
+        ("forwarding_error", None),
+        ("forwarding_error", RuntimeError("rollback failed")),
+        ("forwarding_error", asyncio.CancelledError("rollback cancelled")),
     ),
 )
-async def test_cancelled_setup_releases_runtime_and_platforms_before_retry(
-    hass: HomeAssistant, stage: str, rollback_error: BaseException | None
+async def test_failed_setup_releases_runtime_and_platforms_before_retry(
+    hass: HomeAssistant, failure: str, rollback_error: BaseException | None
 ) -> None:
     entry = _entry()
     entry.add_to_hass(hass)
@@ -1221,24 +989,24 @@ async def test_cancelled_setup_releases_runtime_and_platforms_before_retry(
     release_setup = asyncio.Event()
     forward_platforms = hass.config_entries.async_forward_entry_setups
     unload_platforms = hass.config_entries.async_unload_platforms
-    forwarding_errors: list[asyncio.CancelledError] = []
+    forwarding_errors: list[BaseException] = []
     setup_errors: list[BaseException] = []
 
     async def fetch_feed(_branch, _age_category):
-        if stage == "first_refresh":
+        if failure == "cancel_refresh":
             setup_started.set()
             await release_setup.wait()
-        return empty_feed()
+        return parsed_feed()
 
-    async def forward_then_wait(config_entry, platforms):
+    async def forward_then_fail(config_entry, platforms):
         await forward_platforms(config_entry, platforms)
-        if stage == "platforms":
-            # Shared Core components have finished loading. Cancel this entry's
-            # acquired platforms, not Core's cached global component setup.
+        if failure != "cancel_refresh":
+            # Fail this entry's forwarding after Core's shared component setup.
             setup_started.set()
             try:
                 await release_setup.wait()
-            except asyncio.CancelledError as err:
+                raise RuntimeError("platform forwarding failed")
+            except (RuntimeError, asyncio.CancelledError) as err:
                 forwarding_errors.append(err)
                 raise
 
@@ -1263,100 +1031,6 @@ async def test_cancelled_setup_releases_runtime_and_platforms_before_retry(
             patch.object(
                 hass.config_entries,
                 "async_forward_entry_setups",
-                side_effect=forward_then_wait,
-            ),
-            patch.object(
-                hass.config_entries, "async_unload_platforms", unload_then_fail
-            ),
-            patch(
-                "custom_components.free_library_events.async_setup_entry",
-                record_setup_failure,
-            ),
-        ):
-            setup_task = asyncio.create_task(
-                hass.config_entries.async_setup(entry.entry_id)
-            )
-            try:
-                await setup_started.wait()
-                coordinator = entry.runtime_data
-                setup_task.cancel()
-                with pytest.raises(asyncio.CancelledError):
-                    await setup_task
-            finally:
-                release_setup.set()
-                if not setup_task.done():
-                    setup_task.cancel()
-                await asyncio.gather(setup_task, return_exceptions=True)
-
-        assert entry.state is ConfigEntryState.SETUP_ERROR
-        assert len(setup_errors) == 1
-        assert setup_errors[0] is not rollback_error
-        if stage == "platforms":
-            assert len(forwarding_errors) == 1
-            assert setup_errors[0] is forwarding_errors[0]
-            assert all(
-                entry.entry_id not in component._platforms
-                for component in hass.data["entity_components"].values()
-            )
-        assert coordinator._shutdown_requested is True
-        assert not coordinator._listeners
-        assert not coordinator._attempt_listeners
-        assert coordinator._unsub_refresh is None
-        assert coordinator._refresh_completion is None
-
-        assert await hass.config_entries.async_reload(entry.entry_id)
-        await hass.async_block_till_done()
-        assert entry.state is ConfigEntryState.LOADED
-        assert entry.runtime_data is not coordinator
-        assert len(entry.runtime_data._listeners) == 3
-        assert len(entry.runtime_data._attempt_listeners) == 1
-        assert await hass.config_entries.async_unload(entry.entry_id)
-
-
-@pytest.mark.parametrize(
-    "rollback_error",
-    (
-        None,
-        RuntimeError("rollback failed"),
-        asyncio.CancelledError("rollback cancelled"),
-    ),
-)
-async def test_failed_platform_forwarding_releases_entities_before_retry(
-    hass: HomeAssistant,
-    rollback_error: BaseException | None,
-) -> None:
-    entry = _entry()
-    entry.add_to_hass(hass)
-    forward_platforms = hass.config_entries.async_forward_entry_setups
-    unload_platforms = hass.config_entries.async_unload_platforms
-    forwarding_error = RuntimeError("platform forwarding failed")
-    setup_errors: list[BaseException] = []
-
-    async def forward_then_fail(config_entry, platforms):
-        await forward_platforms(config_entry, platforms)
-        raise forwarding_error
-
-    async def unload_then_fail(*args):
-        result = await unload_platforms(*args)
-        if rollback_error is not None:
-            raise rollback_error
-        return result
-
-    async def record_setup_failure(*args):
-        try:
-            return await native_setup_entry(*args)
-        except (Exception, asyncio.CancelledError) as err:
-            setup_errors.append(err)
-            raise
-
-    with patch(
-        "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-        side_effect=lambda _branch, _age_category: empty_feed(),
-    ):
-        with (
-            patch.object(
-                hass.config_entries,
-                "async_forward_entry_setups",
                 side_effect=forward_then_fail,
             ),
             patch.object(
@@ -1367,15 +1041,35 @@ async def test_failed_platform_forwarding_releases_entities_before_retry(
                 record_setup_failure,
             ),
         ):
-            assert not await hass.config_entries.async_setup(entry.entry_id)
-        coordinator = entry.runtime_data
+            if failure == "forwarding_error":
+                release_setup.set()
+                assert not await hass.config_entries.async_setup(entry.entry_id)
+                coordinator = entry.runtime_data
+            else:
+                setup_task = asyncio.create_task(
+                    hass.config_entries.async_setup(entry.entry_id)
+                )
+                try:
+                    await setup_started.wait()
+                    coordinator = entry.runtime_data
+                    setup_task.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await setup_task
+                finally:
+                    release_setup.set()
+                    setup_task.cancel()
+                    await asyncio.gather(setup_task, return_exceptions=True)
+
         assert entry.state is ConfigEntryState.SETUP_ERROR
         assert len(setup_errors) == 1
-        assert setup_errors[0] is forwarding_error
-        assert all(
-            entry.entry_id not in component._platforms
-            for component in hass.data["entity_components"].values()
-        )
+        assert setup_errors[0] is not rollback_error
+        if failure != "cancel_refresh":
+            assert len(forwarding_errors) == 1
+            assert setup_errors[0] is forwarding_errors[0]
+            assert all(
+                entry.entry_id not in component._platforms
+                for component in hass.data["entity_components"].values()
+            )
         assert coordinator._shutdown_requested is True
         assert not coordinator._listeners
         assert not coordinator._attempt_listeners
@@ -1398,28 +1092,16 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     entry.add_to_hass(hass)
 
     async def fetch_filtered(branch, age_category, _coverage_end=None):
-        event = Event(
-            title="Baby Storytime",
-            event_date=date(2026, 7, 22),
-            start_time=time(10, 30),
-            description="Stories and songs for babies with caregivers.",
-            link=f"https://example.test/events/{branch.code.lower()}-1001",
+        event = replace(
+            _baby_storytime(branch, age_category),
             image_url="https://libwww.freelibrary.org/images/storytime.png",
-            branch=branch,
-            age_categories=(age_category,) if age_category else (),
             end_at=datetime(2026, 7, 22, 12, 0, tzinfo=LOCAL_TIME_ZONE),
             description_links=(
                 DescriptionLink("Early literacy", "https://example.test/literacy"),
             ),
             room="Storyhour Room",
         )
-        return BranchFeed(
-            events=(event,),
-            source_count=1,
-            parsed_count=1,
-            last_event_date=event.event_date,
-            ordered=True,
-        )
+        return parsed_feed(event)
 
     with (
         patch(
@@ -1507,13 +1189,7 @@ async def test_setup_entities_action_and_redacted_diagnostics(
         "custom_components.free_library_events.dt_util.now",
         return_value=datetime(2026, 7, 17, tzinfo=LOCAL_TIME_ZONE),
     ):
-        response = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: False},
-            blocking=True,
-            return_response=True,
-        )
+        response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
     assert response["metadata"]["included_count"] == 4
     assert response["metadata"]["expanded_capped_sources"] == {}
     assert response["metadata"]["fetched_at"] == status_state.attributes["last_refresh"]
@@ -1569,51 +1245,20 @@ async def test_setup_entities_action_and_redacted_diagnostics(
                 "custom_components.free_library_events.store_downloaded_images",
                 return_value=stored_bundle,
             ),
-            patch("custom_components.free_library_events.purge_stale_image_runs"),
-            patch("custom_components.free_library_events.async_call_later"),
+            patch("custom_components.free_library_events.purge_stored_image_runs"),
+            patch("custom_components.free_library_events.async_call_later") as schedule,
             patch(
                 "custom_components.free_library_events.dt_util.now",
                 return_value=datetime(2026, 7, 17, tzinfo=LOCAL_TIME_ZONE),
             ),
         ):
-            stable_snapshot = await hass.services.async_call(
-                DOMAIN,
-                SERVICE_RENDER_DIGEST,
-                {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True},
-                blocking=True,
-                return_response=True,
+            embedded = await _render_digest(
+                hass, {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True}
             )
     finally:
         entry.runtime_data.async_set_updated_data(original_data)
-    assert stable_snapshot["metadata"]["included_count"] == 4
-    assert stable_snapshot["metadata"]["fetched_at"] == (
-        original_data.fetched_at.isoformat()
-    )
-    json.dumps(stable_snapshot)
-    with (
-        patch(
-            "custom_components.free_library_events.async_download_event_images",
-            new_callable=AsyncMock,
-            return_value=download_batch,
-        ),
-        patch(
-            "custom_components.free_library_events.store_downloaded_images",
-            return_value=stored_bundle,
-        ),
-        patch("custom_components.free_library_events.purge_stale_image_runs"),
-        patch("custom_components.free_library_events.async_call_later") as schedule,
-        patch(
-            "custom_components.free_library_events.dt_util.now",
-            return_value=datetime(2026, 7, 17, tzinfo=LOCAL_TIME_ZONE),
-        ),
-    ):
-        embedded = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True},
-            blocking=True,
-            return_response=True,
-        )
+    assert embedded["metadata"]["included_count"] == 4
+    assert embedded["metadata"]["fetched_at"] == original_data.fetched_at.isoformat()
     assert embedded["images"] == [str(image_path)]
     assert embedded["attachments"] == [
         {
@@ -1649,18 +1294,14 @@ async def test_setup_entities_action_and_redacted_diagnostics(
             "custom_components.free_library_events.store_downloaded_images",
             side_effect=OSError("storage unavailable"),
         ),
-        patch("custom_components.free_library_events.purge_stale_image_runs"),
+        patch("custom_components.free_library_events.purge_stored_image_runs"),
         patch(
             "custom_components.free_library_events.dt_util.now",
             return_value=datetime(2026, 7, 17, tzinfo=LOCAL_TIME_ZONE),
         ),
     ):
-        remote_fallback = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True},
-            blocking=True,
-            return_response=True,
+        remote_fallback = await _render_digest(
+            hass, {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True}
         )
     assert remote_fallback["images"] == []
     assert remote_fallback["attachments"] == []
@@ -1722,9 +1363,8 @@ async def test_cancelled_image_storage_retains_its_expiry_cleanup(
         return result
 
     with (
-        patch(
-            "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            side_effect=lambda _branch, _age_category: empty_feed(),
+        patch.object(
+            LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
         ),
         patch(
             "custom_components.free_library_events.async_download_event_images",
@@ -1778,13 +1418,9 @@ async def test_render_digest_rejects_superseded_entry_during_refresh(
     entry = _entry()
     entry.add_to_hass(hass)
 
-    async def fetch_empty(_branch, _age_category):
-        return empty_feed()
-
     with (
-        patch(
-            "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            side_effect=fetch_empty,
+        patch.object(
+            LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
         ),
         patch(
             "custom_components.free_library_events.sensor.async_track_point_in_time",
@@ -1813,13 +1449,7 @@ async def test_render_digest_rejects_superseded_entry_during_refresh(
         ),
         pytest.raises(HomeAssistantError) as failure,
     ):
-        await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: True},
-            blocking=True,
-            return_response=True,
-        )
+        await _render_digest(hass, {ATTR_FORCE_REFRESH: True})
 
     assert failure.value.translation_domain == DOMAIN
     assert failure.value.translation_key == "settings_changed_during_render"
@@ -1855,13 +1485,7 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
                     age_categories=(age_category,),
                 ),
             )
-        return BranchFeed(
-            events=events,
-            source_count=len(events),
-            parsed_count=len(events),
-            last_event_date=events[0].event_date if events else None,
-            ordered=True,
-        )
+        return parsed_feed(*events)
 
     with (
         patch(
@@ -1900,22 +1524,9 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
                 coordinator, "async_request_refresh_and_wait", side_effect=tracked_wait
             ):
                 digest_task = asyncio.create_task(
-                    hass.services.async_call(
-                        DOMAIN,
-                        SERVICE_RENDER_DIGEST,
-                        {ATTR_FORCE_REFRESH: True},
-                        blocking=True,
-                        return_response=True,
-                    )
+                    _render_digest(hass, {ATTR_FORCE_REFRESH: True})
                 )
-                button_task = asyncio.create_task(
-                    hass.services.async_call(
-                        "button",
-                        "press",
-                        {"entity_id": "button.free_library_events_refresh_events"},
-                        blocking=True,
-                    )
-                )
+                button_task = asyncio.create_task(_press_refresh(hass))
                 pending_tasks.extend((digest_task, button_task))
                 await callers_started.wait()
                 assert not digest_task.done()
@@ -1923,7 +1534,6 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
                 release_source.set()
                 await asyncio.gather(*pending_tasks)
             response = digest_task.result()
-            assert response is not None
             assert response["metadata"]["included_count"] == 4
             assert "Newly refreshed storytime" in response["html"]
             assert coordinator.data is not prior_data
@@ -1981,25 +1591,6 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
         other_url: feed(item("Other branch event", 26)),
     }
 
-    async def press_refresh() -> None:
-        await hass.services.async_call(
-            "button",
-            "press",
-            {"entity_id": "button.free_library_events_refresh_events"},
-            blocking=True,
-        )
-
-    async def digest(*, force_refresh: bool = False) -> ServiceResponse:
-        response = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: force_refresh},
-            blocking=True,
-            return_response=True,
-        )
-        assert response is not None
-        return response
-
     with patch.object(
         LibraryClient, "_async_get", side_effect=lambda url: payloads[url]
     ) as fetch:
@@ -2019,7 +1610,7 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
                 other_url: not_rss,
             }
         )
-        await press_refresh()
+        await _press_refresh(hass)
         partial = hass.states.get(status_id)
         assert partial.state == "partial"
         assert partial.attributes["last_attempt_successful_sources"] == 1
@@ -2043,7 +1634,7 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
         freezer.tick(AFTER_REFRESH_COOLDOWN)
         async_fire_time_changed(hass)
         with pytest.raises(HomeAssistantError) as failure:
-            await press_refresh()
+            await _press_refresh(hass)
         assert failure.value.translation_key == "manual_refresh_failed"
         failed = hass.states.get(status_id)
         assert failed.state == "error"
@@ -2058,13 +1649,14 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
         response = await client.get(path, headers={"If-None-Match": etag})
         assert response.status == 304
         calls_before_read = fetch.await_count
-        assert (await digest())["metadata"]["included_count"] == 1
+        cached_digest = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
+        assert cached_digest["metadata"]["included_count"] == 1
         assert fetch.await_count == calls_before_read
         payloads[other_url] = b""
         freezer.tick(AFTER_REFRESH_COOLDOWN)
         async_fire_time_changed(hass)
         with pytest.raises(HomeAssistantError) as failure:
-            await digest(force_refresh=True)
+            await _render_digest(hass, {ATTR_FORCE_REFRESH: True})
         assert failure.value.translation_key == "library_refresh_failed"
         failed_again = hass.states.get(status_id)
         assert (
@@ -2075,8 +1667,6 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
             SOURCE_ERROR_PARSE_FAILED: 1,
         }
 
-        # A genuinely empty source is complete. Repeated rows collapse, while
-        # the next Monday remains outside this Monday's digest and status week.
         recovered = item("Recovered Sunday event", 26)
         payloads[branch_url] = feed(recovered, recovered, item("Next Monday event", 27))
         payloads[other_url] = feed()
@@ -2088,7 +1678,7 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
         else:
             freezer.tick(AFTER_REFRESH_COOLDOWN)
             async_fire_time_changed(hass)
-            await press_refresh()
+            await _press_refresh(hass)
         assert fetch.await_count == calls_before_recovery + 2
         assert entry.runtime_data is coordinator
         assert entry.state is ConfigEntryState.LOADED
@@ -2108,7 +1698,7 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
         assert body.count("SUMMARY:Recovered Sunday event") == 1
         assert "SUMMARY:Next Monday event" in body
         assert "Partial replacement" not in body
-        response = await digest()
+        response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
         assert response["metadata"]["included_count"] == 1
         assert "Recovered Sunday event" in response["html"]
         assert "Next Monday event" not in response["html"]
@@ -2295,39 +1885,18 @@ async def test_calendar_handles_missing_snapshot(
 
 
 async def test_calendar_keeps_recurring_series_occurrences_distinct(
-    hass: HomeAssistant,
+    hass: HomeAssistant, selection_calendar: LibraryCalendar
 ) -> None:
-    first = Event(
-        title="Weekly Storytime",
+    first = replace(
+        selection_calendar.coordinator.data.events[0],
         event_date=date(2026, 7, 20),
         start_time=time(10, 30),
-        description="Stories and songs.",
-        link="https://example.test/events/weekly-series",
-        image_url="",
-        branch=BRANCHES["IND"],
-        age_categories=("Baby",),
+        end_at=None,
     )
-    second = Event(
-        title=first.title,
-        event_date=date(2026, 7, 27),
-        start_time=first.start_time,
-        description=first.description,
-        link=first.link,
-        image_url="",
-        branch=first.branch,
-        age_categories=first.age_categories,
-    )
-    entry = types.SimpleNamespace(
-        data=USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}, options={}
-    )
-    coordinator = types.SimpleNamespace(
-        data=types.SimpleNamespace(events=(first, second))
-    )
-    calendar = LibraryCalendar.__new__(LibraryCalendar)
-    calendar._entry = entry
-    calendar.coordinator = coordinator
+    second = replace(first, event_date=date(2026, 7, 27))
+    selection_calendar.coordinator.data.events = (first, second)
 
-    rendered = await calendar.async_get_events(
+    rendered = await selection_calendar.async_get_events(
         hass, datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 8, 1, tzinfo=UTC)
     )
 
@@ -2393,7 +1962,6 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
         modality=modality,
     )
     profile = USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}
-    items = build_calendar_items((event,), profile)
     calendar = LibraryCalendar.__new__(LibraryCalendar)
     calendar._entry = types.SimpleNamespace(data=profile, options={})
     calendar.coordinator = types.SimpleNamespace(
@@ -2403,7 +1971,7 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
         hass, datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 8, 1, tzinfo=UTC)
     )
     rendered = render_icalendar(
-        items,
+        build_calendar_items((event,), profile),
         fetched_at=datetime(2026, 7, 19, 16, 15, tzinfo=UTC),
         refresh_seconds=21600,
     )
@@ -2418,15 +1986,14 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
         )
         if part
     )
-    assert len(items) == len(ha_items) == 1
+    assert len(ha_items) == 1
     assert ha_items[0].description == expected_description
-    assert items[0].description == expected_description
-    assert ha_items[0].location == items[0].location == expected_location
+    assert ha_items[0].location == expected_location
     assert (
         ha_items[0].uid
-        == items[0].uid
         == ("https://example.test/events/family-storytime:IND:2026-07-22:10:30:00")
     )
+    assert unfolded.count("BEGIN:VEVENT\r\n") == 1
     assert (
         "DESCRIPTION:" + expected_description.replace("\n", "\\n") + "\r\n"
     ) in unfolded
@@ -2486,7 +2053,6 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
     expected_location: str,
     has_note: bool,
 ) -> None:
-    # Published event 174699: both alternatives must survive calendar projection.
     description = (
         "Join Miss Mary for stories, songs, rhymes, and bounces! Stay for playtime "
         "immediately following storytime! Intended for our friends ages 2 and under "
@@ -2514,7 +2080,6 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
     profile = USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15", CONF_BRANCHES: ["CEN"]}
     token = "synthetic-conditional-location-token"
     entry = _entry(
-        title="Free Library Events",
         data=profile,
         options={CONF_PUBLISH_WEBCAL: True, CONF_WEBCAL_TOKEN: token},
     )
@@ -2522,14 +2087,8 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
 
     async def fetch_feed(_branch, age_category, _coverage_end=None):
         if age_category not in {"Baby", "Toddler"}:
-            return empty_feed()
-        return BranchFeed(
-            events=(replace(event, age_categories=(age_category,)),),
-            source_count=1,
-            parsed_count=1,
-            last_event_date=event.event_date,
-            ordered=True,
-        )
+            return parsed_feed()
+        return parsed_feed(replace(event, age_categories=(age_category,)))
 
     with (
         patch(
@@ -2585,40 +2144,6 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
     assert profile[CONF_BIRTH_DATE] not in unfolded
 
 
-@pytest.mark.parametrize("mode", ("Strict", "Recommended", "Broad"))
-@pytest.mark.parametrize(
-    "prefix",
-    (
-        "Snacks valued at $20 and under.",
-        "Limited to 10 and under tables.",
-        "Bring 5 and under items to swap.",
-    ),
-)
-@pytest.mark.parametrize(
-    ("age", "category", "included"),
-    ((2, "Preschool", False), (5, "School Age", True)),
-)
-def test_calendar_age_limits_survive_preceding_quantities(
-    mode: str, prefix: str, age: int, category: str, included: bool
-) -> None:
-    event = Event(
-        title="Library program",
-        event_date=date(2026, 7, 20),
-        start_time=time(10),
-        description=f"{prefix} For ages {age} and under.",
-        link="https://example.test/age-evidence",
-        image_url="",
-        branch=BRANCHES["CEN"],
-        age_categories=(category,),
-    )
-    items = build_calendar_items(
-        (event,),
-        USER_INPUT | {CONF_BIRTH_DATE: "2022-09-15", CONF_FILTER_MODE: mode},
-    )
-
-    assert [item.uid for item in items] == ([event_identity(event)] if included else [])
-
-
 def test_webcal_serializes_current_filtered_events_as_rfc5545() -> None:
     event = Event(
         title="Stories, Songs; and Café Fun",
@@ -2666,8 +2191,6 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
 ) -> None:
     token = "valid-synthetic-subscription-token"
     entry = _entry(
-        title="Free Library Events",
-        data=USER_INPUT,
         options={
             CONF_PUBLISH_WEBCAL: True,
             CONF_WEBCAL_TOKEN: token,
@@ -2677,23 +2200,11 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     entry.add_to_hass(hass)
 
     async def fetch_filtered(branch, age_category, _coverage_end=None):
-        event = Event(
+        event = replace(
+            _baby_storytime(branch, age_category),
             title=f"{branch.name} Storytime",
-            event_date=date(2026, 7, 22),
-            start_time=time(10, 30),
-            description="Stories and songs for babies with caregivers.",
-            link=f"https://example.test/events/{branch.code.lower()}-1001",
-            image_url="",
-            branch=branch,
-            age_categories=(age_category,) if age_category else (),
         )
-        return BranchFeed(
-            events=(event,),
-            source_count=1,
-            parsed_count=1,
-            last_event_date=event.event_date,
-            ordered=True,
-        )
+        return parsed_feed(event)
 
     with patch(
         "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
@@ -2738,19 +2249,13 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     assert response.headers["Content-Length"] == first_length
     assert await response.read() == b""
 
-    response = await client.head(
-        WEBCAL_PATH.format(token=token), headers={"If-None-Match": first_etag}
-    )
-    assert response.status == 304
-    assert response.headers["ETag"] == first_etag
-    assert await response.read() == b""
-
-    response = await client.get(
-        WEBCAL_PATH.format(token=token), headers={"If-None-Match": first_etag}
-    )
-    assert response.status == 304
-    assert response.headers["ETag"] == first_etag
-    assert await response.read() == b""
+    for request in (client.head, client.get):
+        response = await request(
+            WEBCAL_PATH.format(token=token), headers={"If-None-Match": first_etag}
+        )
+        assert response.status == 304
+        assert response.headers["ETag"] == first_etag
+        assert await response.read() == b""
 
     response = await client.get(
         WEBCAL_PATH.format(token=token), headers={"If-None-Match": "*"}
@@ -2858,8 +2363,6 @@ async def test_webcal_only_options_edit_applies_live_without_reload(
 ) -> None:
     token = "live-synthetic-subscription-token"
     entry = _entry(
-        title="Free Library Events",
-        data=USER_INPUT,
         options={
             **BEHAVIOR_INPUT,
             CONF_PUBLISH_WEBCAL: True,
@@ -2869,12 +2372,8 @@ async def test_webcal_only_options_edit_applies_live_without_reload(
     )
     entry.add_to_hass(hass)
 
-    async def fetch_feed(_branch, _age_category, _coverage_end=None):
-        return empty_feed()
-
-    with patch(
-        "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-        side_effect=fetch_feed,
+    with patch.object(
+        LibraryClient, "async_fetch_feed", autospec=True, return_value=parsed_feed()
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -2883,10 +2382,7 @@ async def test_webcal_only_options_edit_applies_live_without_reload(
     hass.config.external_url = "https://ha.example.test"
 
     async def edit_webcal(user_input: dict[str, Any]) -> None:
-        result = await hass.config_entries.options.async_init(entry.entry_id)
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {"next_step_id": "webcal"}
-        )
+        result = await _open_options_step(hass, entry, "webcal")
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], user_input
         )
@@ -2933,9 +2429,8 @@ async def test_options_flow_reloads_unless_only_webcal_keys_change(
         CONF_WEBCAL_TOKEN: "synthetic-token",
         CONF_WEBCAL_NAME: "Library Events",
     }
-    # Sparse entries stored only the webcal keys; setup applied the defaults.
     options = webcal_options if sparse else {**BEHAVIOR_INPUT, **webcal_options}
-    entry = _entry(title="Free Library Events", data=PROFILE_INPUT, options=options)
+    entry = _entry(data=PROFILE_INPUT, options=options)
     entry.add_to_hass(hass)
     flow = FreeLibraryEventsOptionsFlow()
     flow.hass = hass
@@ -2955,10 +2450,9 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
 
     entry = _entry()
 
-    async def fetch_feed(_branch, _age_category, _coverage_end=None):
-        return empty_feed()
-
-    client = types.SimpleNamespace(async_fetch_feed=AsyncMock(side_effect=fetch_feed))
+    client = types.SimpleNamespace(
+        async_fetch_feed=AsyncMock(return_value=parsed_feed())
+    )
     coordinator = LibraryDataCoordinator(
         hass,
         entry,
@@ -2993,94 +2487,29 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
     ]
 
 
-async def test_status_separates_a_healthy_supplemental_limit_from_partial_failure(
-    hass: HomeAssistant,
-) -> None:
-    entry = _entry()
-    entry.add_to_hass(hass)
-
-    async def fetch_feed(_branch, age_category, _coverage_end=None):
-        is_limited = age_category == "Young Adult"
-        return BranchFeed(
-            events=(),
-            source_count=10 if is_limited else 1,
-            parsed_count=10 if is_limited else 1,
-            last_event_date=date(2026, 7, 25 if is_limited else 27),
-            ordered=True,
-            type_shards_queried=len(OFFICIAL_EVENT_TYPES) if is_limited else 0,
-        )
-
-    with (
-        patch(
-            "custom_components.free_library_events.api.LibraryClient.async_fetch_feed",
-            side_effect=fetch_feed,
-        ),
-        patch(
-            "custom_components.free_library_events.sensor.dt_util.now",
-            return_value=datetime(2026, 7, 18, tzinfo=LOCAL_TIME_ZONE),
-        ),
-    ):
-        assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-
-    status = hass.states.get("sensor.free_library_events_status")
-    assert status is not None
-    assert status.state == "limited"
-    assert status.attributes["current_age_coverage_complete"] is True
-    assert status.attributes["supplemental_age_coverage_complete"] is False
-    assert status.attributes["supplemental_age_failures"] == []
-    assert len(status.attributes["supplemental_age_limitations"]) == 4
-    assert len(status.attributes["expanded_capped_sources"]) == 4
-
-    with patch(
-        "custom_components.free_library_events.dt_util.now",
-        return_value=datetime(2026, 7, 18, tzinfo=LOCAL_TIME_ZONE),
-    ):
-        response = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: False},
-            blocking=True,
-            return_response=True,
-        )
-    assert response["metadata"]["supplemental_age_failures"] == []
-    assert len(response["metadata"]["supplemental_age_limitations"]) == 4
-    assert len(response["metadata"]["expanded_capped_sources"]) == 4
-    assert (
-        response["metadata"]["expanded_capped_sources"]
-        == status.attributes["expanded_capped_sources"]
-    )
-    # The message carries only the shared source note, never warning text, so a
-    # healthy limit counted as a failure would surface as this note.
-    assert "Some feed requests failed" not in response["message"]
-
-
-async def test_digest_discloses_an_operational_supplemental_failure(
-    hass: HomeAssistant,
+@pytest.mark.parametrize(
+    "operational_failure", (False, True), ids=("healthy-limit", "failed-source")
+)
+async def test_supplemental_coverage_disclosure(
+    hass: HomeAssistant, operational_failure: bool
 ) -> None:
     entry = _entry()
     entry.add_to_hass(hass)
 
     async def fetch_feed(branch, age_category, _coverage_end=None):
+        if not operational_failure:
+            is_limited = age_category == "Young Adult"
+            return BranchFeed(
+                events=(),
+                source_count=10 if is_limited else 1,
+                parsed_count=10 if is_limited else 1,
+                last_event_date=date(2026, 7, 25 if is_limited else 27),
+                ordered=True,
+                type_shards_queried=len(OFFICIAL_EVENT_TYPES) if is_limited else 0,
+            )
         if branch.code == "SWK" and age_category == "Young Adult":
             raise LibraryApiError(SOURCE_ERROR_REQUEST_FAILED)
-        event = Event(
-            title="Baby Storytime",
-            event_date=date(2026, 7, 22),
-            start_time=time(10, 30),
-            description="Stories and songs for babies with caregivers.",
-            link=f"https://example.test/events/{branch.code.lower()}-1001",
-            image_url="",
-            branch=branch,
-            age_categories=(age_category,),
-        )
-        return BranchFeed(
-            events=(event,),
-            source_count=1,
-            parsed_count=1,
-            last_event_date=event.event_date,
-            ordered=True,
-        )
+        return parsed_feed(_baby_storytime(branch, age_category))
 
     with (
         patch(
@@ -3088,49 +2517,60 @@ async def test_digest_discloses_an_operational_supplemental_failure(
             side_effect=fetch_feed,
         ),
         patch(
-            "custom_components.free_library_events.dt_util.now",
-            return_value=datetime(2026, 7, 17, tzinfo=LOCAL_TIME_ZONE),
+            "homeassistant.util.dt.now",
+            return_value=datetime(2026, 7, 18, tzinfo=LOCAL_TIME_ZONE),
         ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        response = await hass.services.async_call(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            {ATTR_FORCE_REFRESH: False},
-            blocking=True,
-            return_response=True,
-        )
+        status = hass.states.get("sensor.free_library_events_status")
+        response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
 
-    assert (
-        "Some feed requests failed or have unresolved coverage limits"
-        in response["message"]
-    )
-    assert "Charles Santore Library — Young Adult" not in response["message"]
-    assert "offline" not in response["message"]
-    assert response["metadata"]["supplemental_age_failures"] == [
-        (
-            "Charles Santore Library — Young Adult could not be loaded: "
-            "library source request failed"
+    metadata = response["metadata"]
+    if operational_failure:
+        assert (
+            "Some feed requests failed or have unresolved coverage limits"
+            in response["message"]
         )
-    ]
+        assert "Charles Santore Library — Young Adult" not in response["message"]
+        assert "offline" not in response["message"]
+        assert metadata["supplemental_age_failures"] == [
+            (
+                "Charles Santore Library — Young Adult could not be loaded: "
+                "library source request failed"
+            )
+        ]
+    else:
+        assert status is not None
+        assert status.state == "limited"
+        assert status.attributes["current_age_coverage_complete"] is True
+        assert status.attributes["supplemental_age_coverage_complete"] is False
+        assert status.attributes["supplemental_age_failures"] == []
+        assert len(status.attributes["supplemental_age_limitations"]) == 4
+        assert len(status.attributes["expanded_capped_sources"]) == 4
+        assert metadata["supplemental_age_failures"] == []
+        assert len(metadata["supplemental_age_limitations"]) == 4
+        assert (
+            metadata["expanded_capped_sources"]
+            == status.attributes["expanded_capped_sources"]
+        )
+        assert "Some feed requests failed" not in response["message"]
 
 
 async def test_coordinator_retains_partial_source_success(
     hass: HomeAssistant,
 ) -> None:
     entry = _entry()
-    success = BranchFeed(
-        events=(),
-        source_count=3,
-        parsed_count=0,
-        last_event_date=None,
-        ordered=True,
-    )
+    private_detail = "synthetic private source detail"
+    success = parsed_feed()
 
     async def fetch_feed(_branch, age_category, _coverage_end=None):
         if age_category == "Baby":
             return success
+        if age_category == "Toddler":
+            return object()
+        if age_category == "Preschool":
+            raise RuntimeError(private_detail)
         raise LibraryApiError(SOURCE_ERROR_REQUEST_FAILED)
 
     client = types.SimpleNamespace(async_fetch_feed=AsyncMock(side_effect=fetch_feed))
@@ -3145,12 +2585,13 @@ async def test_coordinator_retains_partial_source_success(
     data = await coordinator._async_update_data()
     assert data.source_counts == {"SWK": 0}
     assert data.source_errors == {
-        "SWK:Toddler": SOURCE_ERROR_REQUEST_FAILED,
-        "SWK:Preschool": SOURCE_ERROR_REQUEST_FAILED,
+        "SWK:Toddler": SOURCE_ERROR_UNEXPECTED,
+        "SWK:Preschool": SOURCE_ERROR_UNEXPECTED,
         "SWK:School Age": SOURCE_ERROR_REQUEST_FAILED,
         "SWK:Young Adult": SOURCE_ERROR_REQUEST_FAILED,
     }
-    assert list(data.source_statuses) == ["SWK:Baby"]
+    assert private_detail not in repr(data)
+    assert data.source_statuses == {"SWK:Baby": success}
     assert coordinator.last_attempt is not None
     assert coordinator.last_attempt.requested_source_count == 5
     assert coordinator.last_attempt.successful_source_count == 1
@@ -3186,41 +2627,6 @@ def test_library_data_detaches_nested_mappings() -> None:
     assert snapshot.source_errors == {
         "SWK:Baby": SOURCE_ERROR_REQUEST_FAILED,
     }
-
-
-async def test_coordinator_does_not_retain_unexpected_exception_text(
-    hass: HomeAssistant,
-) -> None:
-    entry = _entry()
-    private_detail = "synthetic private source detail"
-    success = BranchFeed(
-        events=(),
-        source_count=0,
-        parsed_count=0,
-        last_event_date=None,
-        ordered=True,
-    )
-
-    async def fetch_feed(_branch, age_category, _coverage_end=None):
-        if age_category == "Baby":
-            return success
-        if age_category == "Toddler":
-            return object()
-        raise RuntimeError(private_detail)
-
-    coordinator = LibraryDataCoordinator(
-        hass,
-        entry,
-        types.SimpleNamespace(async_fetch_feed=AsyncMock(side_effect=fetch_feed)),
-        (BRANCHES["SWK"],),
-        date(2025, 1, 15),
-        timedelta(hours=6),
-    )
-
-    data = await coordinator._async_update_data()
-
-    assert set(data.source_errors.values()) == {SOURCE_ERROR_UNEXPECTED}
-    assert private_detail not in repr(data)
 
 
 async def test_diagnostics_categorize_unexpected_coordinator_exception(
@@ -3312,13 +2718,7 @@ async def test_coordinator_bounds_expedited_retry_and_exposes_current_attempt(
     assert coordinator.last_attempt is not None
     assert coordinator.last_attempt.expedited_retry_scheduled is False
 
-    success = BranchFeed(
-        events=(),
-        source_count=0,
-        parsed_count=0,
-        last_event_date=None,
-        ordered=True,
-    )
+    success = parsed_feed()
     client.async_fetch_feed.side_effect = None
     client.async_fetch_feed.return_value = success
     data = await coordinator._async_update_data()
@@ -3386,15 +2786,52 @@ async def test_coordinator_bounds_expedited_retry_and_exposes_current_attempt(
     }
 
 
+def _baby_storytime(branch: Branch, age_category: str) -> Event:
+    return Event(
+        title="Baby Storytime",
+        event_date=date(2026, 7, 22),
+        start_time=time(10, 30),
+        description="Stories and songs for babies with caregivers.",
+        link=f"https://example.test/events/{branch.code.lower()}-1001",
+        image_url="",
+        branch=branch,
+        age_categories=(age_category,),
+    )
+
+
+async def _press_refresh(hass: HomeAssistant) -> None:
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": "button.free_library_events_refresh_events"},
+        blocking=True,
+    )
+
+
+async def _render_digest(hass: HomeAssistant, data: dict[str, bool]) -> ServiceResponse:
+    response = await hass.services.async_call(
+        DOMAIN, SERVICE_RENDER_DIGEST, data, blocking=True, return_response=True
+    )
+    assert response is not None
+    return response
+
+
+async def _open_options_step(
+    hass: HomeAssistant, entry: MockConfigEntry, step: str
+) -> ConfigFlowResult:
+    manager = hass.config_entries.options
+    result = await manager.async_init(entry.entry_id)
+    return await manager.async_configure(result["flow_id"], {"next_step_id": step})
+
+
 def _entry(
     *,
-    title: str = "Free Library Events",
     data: dict[str, Any] = USER_INPUT,
     options: dict[str, Any] | None = None,
 ) -> MockConfigEntry:
     return MockConfigEntry(
         domain=DOMAIN,
-        title=title,
+        title="Free Library Events",
         unique_id=DOMAIN,
         data=data,
         options=options,

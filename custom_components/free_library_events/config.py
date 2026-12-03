@@ -36,13 +36,12 @@ from .model import BRANCHES, FILTER_MODES, Branch, normalize_child_name
 def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize required profile and source-selection config-entry data."""
 
-    config = dict(values)
-    if CONF_CHILD_NAME not in config:
+    if CONF_CHILD_NAME not in values:
         raise ValueError("child_name_required")
-    if CONF_BIRTH_DATE not in config:
+    if CONF_BIRTH_DATE not in values:
         raise ValueError("birth_date_required")
-    child_name = normalize_child_name(config[CONF_CHILD_NAME])
-    birth_value = config[CONF_BIRTH_DATE]
+    child_name = normalize_child_name(values[CONF_CHILD_NAME])
+    birth_value = values[CONF_BIRTH_DATE]
     if isinstance(birth_value, datetime):
         raise TypeError("invalid_birth_date")
     try:
@@ -53,7 +52,15 @@ def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
         )
     except TypeError, ValueError:
         raise ValueError("invalid_birth_date") from None
-    branch_codes = _normalize_branch_codes(config)
+    if CONF_BRANCHES not in values:
+        raise ValueError("branch_required")
+    raw_codes = values[CONF_BRANCHES]
+    if not isinstance(raw_codes, (list, tuple, set)):
+        raise ValueError("invalid_branches")
+    requested = {str(code) for code in raw_codes}
+    if requested - BRANCHES.keys():
+        raise ValueError("invalid_branches")
+    branch_codes = [code for code in BRANCHES if code in requested]
     if birth_date > dt_util.now().date():
         raise ValueError("birth_date_in_future")
     if not branch_codes:
@@ -62,33 +69,26 @@ def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
     return {
         CONF_CHILD_NAME: child_name,
         CONF_BIRTH_DATE: birth_date.isoformat(),
-        CONF_BRANCHES: list(branch_codes),
+        CONF_BRANCHES: branch_codes,
     }
 
 
 def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize optional behavior and WebCal settings."""
 
-    config = {
-        CONF_FILTER_MODE: DEFAULT_FILTER_MODE,
-        CONF_CALENDAR_DURATION: DEFAULT_CALENDAR_DURATION,
-        CONF_SCAN_INTERVAL: DEFAULT_SCAN_INTERVAL,
-        CONF_PUBLISH_WEBCAL: False,
-        CONF_WEBCAL_NAME: DEFAULT_WEBCAL_NAME,
-        **dict(values),
-    }
-    filter_mode = str(config[CONF_FILTER_MODE])
+    filter_mode = str(values.get(CONF_FILTER_MODE, DEFAULT_FILTER_MODE))
     calendar_duration = _normalize_integer(
-        config[CONF_CALENDAR_DURATION], "invalid_calendar_duration"
+        values.get(CONF_CALENDAR_DURATION, DEFAULT_CALENDAR_DURATION),
+        "invalid_calendar_duration",
     )
     scan_interval = _normalize_integer(
-        config[CONF_SCAN_INTERVAL], "invalid_scan_interval"
+        values.get(CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL), "invalid_scan_interval"
     )
     try:
-        publish_webcal = cv.boolean(config[CONF_PUBLISH_WEBCAL])
+        publish_webcal = cv.boolean(values.get(CONF_PUBLISH_WEBCAL, False))
     except TypeError, ValueError, probatio.Invalid:
         raise ValueError("invalid_config") from None
-    webcal_name = config[CONF_WEBCAL_NAME]
+    webcal_name = values.get(CONF_WEBCAL_NAME, DEFAULT_WEBCAL_NAME)
     if not isinstance(webcal_name, str):
         raise TypeError("invalid_webcal_name")
     webcal_name = " ".join(webcal_name.split())
@@ -114,7 +114,7 @@ def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
         CONF_PUBLISH_WEBCAL: publish_webcal,
         CONF_WEBCAL_NAME: webcal_name,
     }
-    token = config.get(CONF_WEBCAL_TOKEN)
+    token = values.get(CONF_WEBCAL_TOKEN)
     if publish_webcal and isinstance(token, str) and token:
         options[CONF_WEBCAL_TOKEN] = token
     return options
@@ -132,20 +132,12 @@ def _normalize_integer(value: object, error: str) -> int:
     return int(value)
 
 
-def entry_profile(
-    entry_data: Mapping[str, Any], entry_option_values: Mapping[str, Any]
-) -> dict[str, Any]:
-    """Return normalized profile data, with options overriding entry data."""
-
-    return normalize_profile({**dict(entry_data), **dict(entry_option_values)})
-
-
 def entry_options(
     entry_data: Mapping[str, Any], entry_option_values: Mapping[str, Any]
 ) -> dict[str, Any]:
     """Return normalized options, with options overriding entry data."""
 
-    return normalize_options({**dict(entry_data), **dict(entry_option_values)})
+    return normalize_options({**entry_data, **entry_option_values})
 
 
 def updated_entry_options(
@@ -153,7 +145,7 @@ def updated_entry_options(
 ) -> dict[str, Any]:
     """Preserve unrecognized options while replacing current owned values."""
 
-    options = {**dict(current_options), **dict(normalized_options)}
+    options = {**current_options, **normalized_options}
     if CONF_WEBCAL_TOKEN not in normalized_options:
         options.pop(CONF_WEBCAL_TOKEN, None)
     return options
@@ -164,8 +156,9 @@ def entry_config(
 ) -> dict[str, Any]:
     """Return effective entry config, with options overriding initial data."""
 
-    profile = entry_profile(entry_data, entry_option_values)
-    options = entry_options(entry_data, entry_option_values)
+    values = {**entry_data, **entry_option_values}
+    profile = normalize_profile(values)
+    options = normalize_options(values)
     options.pop(CONF_WEBCAL_TOKEN, None)
     return {**profile, **options}
 
@@ -174,19 +167,3 @@ def selected_branches(config: Mapping[str, Any]) -> tuple[Branch, ...]:
     """Return configured branches in stable display order."""
 
     return tuple(BRANCHES[branch_code] for branch_code in config[CONF_BRANCHES])
-
-
-def _normalize_branch_codes(config: Mapping[str, Any]) -> tuple[str, ...]:
-    """Return valid selected branch codes."""
-
-    if CONF_BRANCHES not in config:
-        raise ValueError("branch_required")
-    raw_codes = config[CONF_BRANCHES]
-    requested = (
-        {str(code) for code in raw_codes}
-        if isinstance(raw_codes, (list, tuple, set))
-        else None
-    )
-    if requested is None or requested - BRANCHES.keys():
-        raise ValueError("invalid_branches")
-    return tuple(code for code in BRANCHES if code in requested)

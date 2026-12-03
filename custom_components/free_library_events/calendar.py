@@ -6,17 +6,15 @@ from datetime import datetime
 
 from homeassistant.components.calendar import CalendarEntity, CalendarEvent
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .calendar_data import LibraryCalendarItem, cached_calendar_items
+from .calendar_data import LibraryCalendarItem, build_calendar_items
 from .config import entry_config
 from .const import DOMAIN
-from .coordinator import LibraryDataCoordinator
+from .coordinator import LibraryConfigEntry, LibraryDataCoordinator
 from .entity import service_device_info
-from .runtime import LibraryConfigEntry
 
 PARALLEL_UPDATES = 0
 
@@ -56,20 +54,12 @@ class LibraryCalendar(CoordinatorEntity[LibraryDataCoordinator], CalendarEntity)
         super().__init__(coordinator)
         self._entry = entry
         self._attr_unique_id = f"{DOMAIN}_calendar"
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the integration's user-facing device."""
-
-        return service_device_info()
-
-    @property
-    def _config(self) -> dict[str, object]:
-        return entry_config(self._entry.data, self._entry.options)
+        self._attr_device_info = service_device_info()
 
     def _calendar_items(self) -> tuple[LibraryCalendarItem, ...]:
-        source_events = self.coordinator.data.events if self.coordinator.data else ()
-        return cached_calendar_items(source_events, self._config)
+        data = self.coordinator.data
+        config = entry_config(self._entry.data, self._entry.options)
+        return build_calendar_items(data.events if data is not None else (), config)
 
     @property
     def event(self) -> CalendarEvent | None:
