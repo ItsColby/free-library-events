@@ -1391,7 +1391,9 @@ class DigestTests(unittest.TestCase):
         item = {
             "title": "07/25/26: Family Storytime - Charles Santore Library",
             "description": (
-                'Read the <a href="/programs/literacy">guide</a>. <a>Register</a>'
+                'Read the <a href="/programs/literacy">guide</a>. <a>Register</a> '
+                '<a href="">Empty</a> <a href="#">Top</a> <a href="#x">Anchor</a> '
+                '<a href="?">Query</a>'
             ),
             "date": "07/25/26",
             "time": "11:00 A.M.",
@@ -1406,6 +1408,8 @@ class DigestTests(unittest.TestCase):
 
         self.assertEqual(len(events[0].description_links), 1)
         self.assertNotIn(">Register</a>", events[0].description_html)
+        for label in ("Empty", "Top", "Anchor", "Query"):
+            self.assertNotIn(f">{label}</a>", events[0].description_html)
 
     def test_explicit_minimum_age_is_not_read_as_a_maximum(self) -> None:
         event = model.Event(
@@ -1423,6 +1427,47 @@ class DigestTests(unittest.TestCase):
             matching.classify_event(event, date(2016, 7, 25)),
             "exclude",
         )
+
+    def test_supervised_minimum_age_phrases_keep_the_maximum_reading(self) -> None:
+        for description in (
+            "No children under 5 without an adult.",
+            "No children under 5 unattended.",
+            "No children under 5 years old alone.",
+        ):
+            with self.subTest(description=description):
+                event = model.Event(
+                    title="Story Time",
+                    event_date=date(2026, 7, 25),
+                    start_time=time(10, 30),
+                    description=description,
+                    link="https://example.test/events/supervised",
+                    image_url="",
+                    branch=model.BRANCHES["CEN"],
+                    age_categories=("Toddler",),
+                )
+                self.assertEqual(
+                    matching.classify_event(event, date(2024, 7, 25)), "best"
+                )
+
+    def test_no_one_or_infants_under_age_is_a_minimum(self) -> None:
+        for description in (
+            "No one under age 12.",
+            "No infants under 6 months.",
+        ):
+            with self.subTest(description=description):
+                event = model.Event(
+                    title="Class",
+                    event_date=date(2026, 7, 25),
+                    start_time=time(10, 30),
+                    description=description,
+                    link="https://example.test/events/minimum",
+                    image_url="",
+                    branch=model.BRANCHES["CEN"],
+                    age_categories=("School Age",),
+                )
+                self.assertEqual(
+                    matching.classify_event(event, date(2026, 5, 25)), "exclude"
+                )
 
     def test_parser_preserves_safe_description_links_and_explicit_room(self) -> None:
         item = {

@@ -186,7 +186,8 @@ def event_calendar_span(
 def _safe_http_url(value: str, base_url: str = "") -> str:
     try:
         value = value.strip()
-        if not value or len(value) > MAX_URL_LENGTH:
+        if not value or value[0] in "#?" or len(value) > MAX_URL_LENGTH:
+            # A fragment-only or query-only href resolves to the base page.
             return ""
         url = urllib.parse.urljoin(base_url, value)
         if len(url) > MAX_URL_LENGTH:

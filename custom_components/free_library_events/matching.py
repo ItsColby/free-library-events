@@ -53,8 +53,11 @@ UNDER_AGE_RE = re.compile(
     re.IGNORECASE,
 )
 _MINIMUM_AGE_LEAD_RE = re.compile(
-    r"\b(?:no|not|without)\s+(?:(?:children|kids|babies|toddlers|people)\s+)?$",
+    r"\b(?:no|not|without)\s+(?:(?:children|kids|babies|toddlers|people|infants|one)\s+)?$",
     re.IGNORECASE,
+)
+_SUPERVISED_TRAIL_RE = re.compile(
+    r"\W*(?:old\s+)?(?:unattended|alone|without|unaccompanied)\b", re.IGNORECASE
 )
 
 
@@ -145,8 +148,11 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
             continue
         upper_value = int(match.group("value"))
         upper = _to_months(upper_value, upper_unit)
-        if _MINIMUM_AGE_LEAD_RE.search(text, 0, match.start()):
-            # "No children under 12" states a minimum age, not an upper limit.
+        if _MINIMUM_AGE_LEAD_RE.search(
+            text, 0, match.start()
+        ) and not _SUPERVISED_TRAIL_RE.match(text, match.end()):
+            # "No children under 12" states a minimum age, not an upper limit;
+            # "No children under 5 without an adult" lets a supervised child attend.
             if child_months < upper:
                 return "exclude"
             continue
