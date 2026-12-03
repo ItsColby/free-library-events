@@ -4,7 +4,7 @@ Find age-matched Free Library of Philadelphia events in Home Assistant.
 
 ## Is this integration for you?
 
-You need Home Assistant **2026.11.3 or newer** and internet access to the library's public feeds. No library account or API key is required. The integration supports a single entry for one person, from infancy through adulthood.
+You need Home Assistant **2026.12.0 or newer** and internet access to the library's public feeds. No library account or API key is required. The integration supports a single entry for one person, from infancy through adulthood.
 
 | Branch | Official calendar |
 | --- | --- |
