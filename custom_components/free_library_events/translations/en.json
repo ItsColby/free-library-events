@@ -106,7 +106,7 @@
   "services": {
     "render_digest": {
       "name": "Render weekly digest",
-      "description": "Builds subject, message, html, and metadata for a Monday–Sunday event digest. On Mondays it uses the week starting that day; otherwise it uses the coming week. Pass the response to a notification action to send it.",
+      "description": "Builds subject, message, html, and metadata for a Monday–Sunday event digest. It uses Home Assistant's local date after any forced refresh. On Monday, the digest starts that day. On other days, it starts the following Monday. Pass the response to a notification action to send it.",
       "fields": {
         "force_refresh": {
           "name": "Refresh first",

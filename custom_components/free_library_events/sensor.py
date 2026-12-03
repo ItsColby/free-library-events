@@ -10,7 +10,6 @@ from typing import Any
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import EVENT_CORE_CONFIG_UPDATE, EntityCategory
 from homeassistant.core import Event, HomeAssistant, callback
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -19,6 +18,7 @@ from homeassistant.util import dt as dt_util
 from .config import entry_config
 from .const import CONF_BIRTH_DATE, CONF_FILTER_MODE, DOMAIN
 from .coordinator import (
+    LibraryConfigEntry,
     LibraryData,
     LibraryDataCoordinator,
     RefreshAttempt,
@@ -32,7 +32,6 @@ from .coordinator import (
 from .entity import service_device_info
 from .matching import classify_event, include_fit
 from .model import BRANCHES, current_week_start, event_is_active
-from .runtime import LibraryConfigEntry
 
 PARALLEL_UPDATES = 0
 
@@ -136,7 +135,7 @@ def _build_status_projection(
         data, birth_date, week_start, week_end
     )
     relevant_error_keys = source_keys_for_window(
-        tuple(data.source_errors), birth_date, week_start, week_end
+        data.source_errors, birth_date, week_start, week_end
     )
     week_events = sum(
         1
@@ -199,6 +198,7 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
     ) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{DOMAIN}_status"
+        self._attr_device_info = service_device_info()
         self._attr_options = ["ok", "limited", "partial", "error"]
         config = entry_config(entry.data, entry.options)
         self._birth_date = date.fromisoformat(config[CONF_BIRTH_DATE])
@@ -221,12 +221,6 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
         """Keep diagnostic state visible when a refresh fails."""
 
         return True
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the integration's user-facing device."""
-
-        return service_device_info()
 
     @property
     def native_value(self) -> str | None:
@@ -327,8 +321,6 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
 
     @callback
     def _cancel_scheduled_projection(self) -> None:
-        """Cancel the currently scheduled projection callback, if any."""
-
         if self._cancel_projection_deadline is None:
             return
         self._cancel_projection_deadline()

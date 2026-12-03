@@ -6,14 +6,12 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, UpdateFailed
 
 from .const import DOMAIN
-from .coordinator import LibraryDataCoordinator
+from .coordinator import LibraryConfigEntry, LibraryDataCoordinator
 from .entity import service_device_info
-from .runtime import LibraryConfigEntry
 
 PARALLEL_UPDATES = 1
 
@@ -38,18 +36,13 @@ class LibraryRefreshButton(CoordinatorEntity[LibraryDataCoordinator], ButtonEnti
     def __init__(self, coordinator: LibraryDataCoordinator) -> None:
         super().__init__(coordinator)
         self._attr_unique_id = f"{DOMAIN}_refresh"
+        self._attr_device_info = service_device_info()
 
     @property
     def available(self) -> bool:
         """Keep manual recovery available when a refresh fails."""
 
         return True
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return the integration's user-facing device."""
-
-        return service_device_info()
 
     async def async_press(self) -> None:
         """Refresh the selected official feeds now."""

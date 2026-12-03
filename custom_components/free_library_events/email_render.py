@@ -106,66 +106,46 @@ def event_location_note(event: Event) -> str:
     return ""
 
 
-def event_location_name(event: Event) -> str:
-    """Return a precise place name or an explicit online/conditional label."""
+def _event_location_parts(event: Event) -> tuple[str, str]:
+    """Return a destination label and its unlinked attendance and host context."""
 
     if event.modality == "online":
-        return "Online"
-    if event_location_note(event):
-        return _CONDITIONAL_LOCATION_LABEL
-    return event.venue or event.branch.name
-
-
-def event_location_label(event: Event) -> str:
-    """Return a place/room label or explicit online/conditional location context."""
-
-    location = event_location_name(event)
-    if event.modality == "online":
-        return location
-    if event.room and not event_location_note(event):
+        return "Online", ""
+    conditional = bool(event_location_note(event))
+    location = (
+        _CONDITIONAL_LOCATION_LABEL if conditional else event.venue or event.branch.name
+    )
+    if event.room and not conditional:
         location = f"{location} {MIDDLE_DOT} {event.room}"
-    if event.modality == "hybrid":
-        location += f" {MIDDLE_DOT} Online option"
-    return location
+    context = f" {MIDDLE_DOT} Online option" if event.modality == "hybrid" else ""
+    if event.venue or conditional:
+        context += f" {MIDDLE_DOT} Hosted by {event.branch.name}"
+    return location, context
 
 
 def event_location_summary(event: Event) -> str:
     """Return the visible venue, room, and off-site hosting context."""
 
-    summary = event_location_label(event)
-    if (event.venue or event_location_note(event)) and event.modality != "online":
-        summary += f" {MIDDLE_DOT} Hosted by {event.branch.name}"
-    return summary
+    location, context = _event_location_parts(event)
+    return location + context
 
 
 def _event_location_html(event: Event) -> str:
     """Render map-linked physical context without linking virtual/host context."""
 
     location_pin = '<span aria-hidden="true">&#128205;</span>&nbsp;'
-    if event.modality == "online":
-        return f"{location_pin}{html.escape(event_location_name(event))}"
-
-    physical_label = event_location_name(event)
-    if event.room and not event_location_note(event):
-        physical_label += f" {MIDDLE_DOT} {event.room}"
-    directions = event_directions_url(event)
-    if directions:
-        rendered = (
-            f'{location_pin}<a class="event-location-link" '
+    location, context = _event_location_parts(event)
+    label = html.escape(location)
+    if directions := event_directions_url(event):
+        label = (
+            '<a class="event-location-link" '
             f'href="{html.escape(directions, quote=True)}" '
             'style="display:inline-block;padding:5px 0;color:#202124;'
             "text-decoration:underline;"
             'text-decoration-color:#c4c7c5;text-underline-offset:3px">'
-            f"{html.escape(physical_label)}</a>"
+            f"{label}</a>"
         )
-    else:
-        rendered = f"{location_pin}{html.escape(physical_label)}"
-
-    if event.modality == "hybrid":
-        rendered += f" {MIDDLE_DOT} Online option"
-    if event.venue or event_location_note(event):
-        rendered += f" {MIDDLE_DOT} Hosted by {html.escape(event.branch.name)}"
-    return rendered
+    return f"{location_pin}{label}{html.escape(context)}"
 
 
 def event_calendar_location(event: Event) -> str:
@@ -174,14 +154,12 @@ def event_calendar_location(event: Event) -> str:
     if event.modality == "online":
         return "Online"
     if event_location_note(event):
-        return _CONDITIONAL_LOCATION_DETAILS + (
-            " (hybrid)" if event.modality == "hybrid" else ""
-        )
-    if event.venue:
+        location = _CONDITIONAL_LOCATION_DETAILS
+    elif event.venue:
         location = f"{event.venue}, Philadelphia, PA"
-        return f"{location} (hybrid)" if event.modality == "hybrid" else location
-    room = f", {event.room}" if event.room else ""
-    location = f"{event.branch.name}{room}, {event.branch.address}"
+    else:
+        room = f", {event.room}" if event.room else ""
+        location = f"{event.branch.name}{room}, {event.branch.address}"
     return f"{location} (hybrid)" if event.modality == "hybrid" else location
 
 
@@ -425,6 +403,29 @@ def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
     logistics_chips, take_home_craft = _logistics_chip_specs(event, searchable)
     if take_home_craft:
         topic_chips = [chip for chip in topic_chips if chip != ("topic", "Crafts")]
+
+    # Append action chips in display order because the final list is capped.
+    registration_required = re.search(
+        r"\b(?:advance\s+)?registration\s+(?:is\s+)?required\b",
+        searchable,
+        re.IGNORECASE,
+    )
+    registration_not_required = re.search(
+        r"\b(?:no registration|registration (?:is )?not required)\b",
+        searchable,
+        re.IGNORECASE,
+    )
+    registration_qualified = re.search(
+        r"\bregistration\s+(?:is\s+)?required\s+for\s+(?:adults?|caregivers?)\s+only\b",
+        searchable,
+        re.IGNORECASE,
+    )
+    if (
+        registration_required
+        and not registration_not_required
+        and not registration_qualified
+    ):
+        action_chips.append(("action", "Registration required"))
     weather_risk = re.search(
         r"\bweather permitting\b|\bweather\b[^.]{0,60}\b(?:cancel|postpone|"
         r"reschedul)",
@@ -450,27 +451,6 @@ def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
         action_chips.append(("action", "Weather dependent"))
     if re.search(r"\bwhile supplies last\b", searchable, re.IGNORECASE):
         action_chips.append(("action", "Limited supplies"))
-    registration_required = re.search(
-        r"\b(?:advance\s+)?registration\s+(?:is\s+)?required\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    registration_not_required = re.search(
-        r"\b(?:no registration|registration (?:is )?not required)\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    registration_qualified = re.search(
-        r"\bregistration\s+(?:is\s+)?required\s+for\s+(?:adults?|caregivers?)\s+only\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    if (
-        registration_required
-        and not registration_not_required
-        and not registration_qualified
-    ):
-        action_chips.append(("action", "Registration required"))
 
     if has_positive_claim(r"\b(?:drop[ -]?ins?|walk[ -]?ins? welcome)\b", searchable):
         logistics_chips.append(("logistics", "Drop-in"))
@@ -503,14 +483,7 @@ def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
     ):
         logistics_chips.append(("logistics", "Bilingual"))
 
-    action_priority = {
-        "Registration required": 0,
-        "Weather dependent": 1,
-        "Limited supplies": 3,
-    }
-    action_chips.sort(key=lambda chip: action_priority.get(chip[1], 99))
-    ordered = action_chips + logistics_chips + topic_chips
-    return tuple(dict.fromkeys(ordered))[:MAX_EVENT_CHIPS]
+    return tuple((action_chips + logistics_chips + topic_chips)[:MAX_EVENT_CHIPS])
 
 
 def _event_chips_html(event: Event) -> str:
@@ -632,26 +605,15 @@ def _source_note(
 
 
 def _calendar_placeholder_note(
-    events: Sequence[Event],
+    fallback_link_count: int,
+    event_count: int,
     duration_minutes: int,
-    *,
-    calendar_link_ids: frozenset[str] | None = None,
 ) -> str:
     """Return one precise note for Google links that need placeholder end times."""
 
-    linked_events = [
-        event
-        for event in events
-        if (
-            event_identity(event) in calendar_link_ids
-            if calendar_link_ids is not None
-            else bool(google_calendar_url(event, duration_minutes, compact=True))
-        )
-    ]
-    missing_count = sum(event.end_at is None for event in linked_events)
-    if not missing_count:
+    if not fallback_link_count:
         return ""
-    if missing_count == len(events):
+    if fallback_link_count == event_count:
         opening = "No end time was found in the fetched data for these events"
     else:
         opening = "No end time was found in the fetched data for some events"
@@ -706,29 +668,24 @@ def render_event_card(
     </table>
     """
     event_image = ""
-    if event.image_url and event.image_layout == "hero":
+    if event.image_url:
+        hero = event.image_layout == "hero"
+        layout = "hero" if hero else "poster"
+        width = EMAIL_CONTENT_WIDTH if hero else EMAIL_POSTER_IMAGE_WIDTH
+        alignment = "" if hero else ' align="center"'
+        max_width = "100%" if hero else f"{width}px"
+        margin = "0" if hero else "0 auto"
         event_image = (
-            '<tr><td class="event-hero-image-cell" colspan="2" style="padding:0;'
-            'background:#ffffff;text-align:center">'
-            f'<a href="{event_url}" style="display:block;width:100%;text-decoration:none">'
-            f'<img width="{EMAIL_CONTENT_WIDTH}" '
-            f'src="{html.escape(event.image_url, quote=True)}" '
-            f'alt="View official event details for {html.escape(display_title, quote=True)}" '
-            'style="display:block;width:100%;max-width:100%;height:auto;margin:0;'
-            'border:0;border-radius:13px 13px 0 0"></a></td></tr>'
-        )
-    elif event.image_url:
-        event_image = (
-            '<tr><td class="event-poster-image-cell" colspan="2" '
+            f'<tr><td class="event-{layout}-image-cell" colspan="2" '
             'style="padding:0;background:#ffffff;text-align:center">'
             f'<a href="{event_url}" style="display:block;width:100%;'
             'text-decoration:none">'
-            f'<img width="{EMAIL_POSTER_IMAGE_WIDTH}" align="center" '
+            f'<img width="{width}"{alignment} '
             f'src="{html.escape(event.image_url, quote=True)}" '
-            f'alt="View official event details for '
+            'alt="View official event details for '
             f'{html.escape(display_title, quote=True)}" '
-            f'style="display:block;width:100%;max-width:{EMAIL_POSTER_IMAGE_WIDTH}px;'
-            'height:auto;margin:0 auto;border:0;border-radius:13px 13px 0 0">'
+            f'style="display:block;width:100%;max-width:{max_width};'
+            f'height:auto;margin:{margin};border:0;border-radius:13px 13px 0 0">'
             "</a></td></tr>"
         )
     shortened_note = ""
@@ -803,11 +760,11 @@ def render_html(  # noqa: C901
             """
         )
 
+    event_branch_count = len({event.branch.code for event in events})
+    library_noun = "library" if event_branch_count == 1 else "libraries"
     if day_sections:
         body = "".join(day_sections)
         activity_noun = "activity" if len(events) == 1 else "activities"
-        event_branch_count = len({event.branch.code for event in events})
-        library_noun = "library" if event_branch_count == 1 else "libraries"
         branch_preposition = "at" if event_branch_count == 1 else "across"
         intro = (
             f"{len(events)} {activity_noun} selected for {child_name} "
@@ -841,8 +798,12 @@ def render_html(  # noqa: C901
             f"{_email_omission_note(email_omitted_count)}</p>"
         )
     source_note = "".join(source_note_parts)
+    fallback_link_count = sum(
+        event.end_at is None and event_identity(event) in calendar_link_ids
+        for event in events
+    )
     calendar_note_text = _calendar_placeholder_note(
-        events, duration_minutes, calendar_link_ids=calendar_link_ids
+        fallback_link_count, len(events), duration_minutes
     )
     calendar_note = ""
     if calendar_note_text:
@@ -856,8 +817,6 @@ def render_html(  # noqa: C901
         event_day_range = f"{first_event_date:%A}"
         if first_event_date != last_event_date:
             event_day_range += f"{EN_DASH}{last_event_date:%A}"
-        event_branch_count = len({event.branch.code for event in events})
-        library_noun = "library" if event_branch_count == 1 else "libraries"
         preheader_features = []
         if any(
             event.image_url and event_identity(event) in full_event_ids
@@ -971,6 +930,7 @@ def render_plain_text(
                 "",
             ]
         )
+    fallback_link_count = 0
     for event_date, day_items in groupby(events, key=lambda event: event.event_date):
         lines.extend([f"{event_date:%A, %B} {event_date.day}".upper(), ""])
         for event in day_items:
@@ -978,7 +938,6 @@ def render_plain_text(
             age_categories = event_age_categories(event)
             directions = event_directions_url(event)
             location_line = event_location_summary(event)
-            calendar_url = google_calendar_url(event, duration_minutes)
             if directions:
                 location_line += f": {directions}"
             lines.extend(
@@ -1007,24 +966,19 @@ def render_plain_text(
             )
             if event.description_links:
                 lines.append("")
-            lines.extend(
-                [
-                    *(
-                        [f"Add to Google Calendar: {calendar_url}"]
-                        if calendar_url
-                        else []
-                    ),
-                    f"Event details: {event_details_url(event)}",
-                    "",
-                ]
-            )
+            if calendar_url := google_calendar_url(event, duration_minutes):
+                lines.append(f"Add to Google Calendar: {calendar_url}")
+                fallback_link_count += event.end_at is None
+            lines.extend([f"Event details: {event_details_url(event)}", ""])
     if source_note := _source_note(source_errors, source_warnings):
         lines.append(source_note)
     if email_omitted_count:
         lines.extend(["", _email_omission_note(email_omitted_count)])
     lines.extend(["", "Official branch calendars:"])
     lines.extend(f"- {branch.name}: {branch.calendar_url}" for branch in branches)
-    calendar_note = _calendar_placeholder_note(events, duration_minutes)
+    calendar_note = _calendar_placeholder_note(
+        fallback_link_count, len(events), duration_minutes
+    )
     if calendar_note:
         lines.extend(["", calendar_note])
     lines.extend(

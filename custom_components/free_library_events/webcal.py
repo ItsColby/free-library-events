@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
-from .calendar_data import LibraryCalendarItem, cached_calendar_items
+from .calendar_data import LibraryCalendarItem, build_calendar_items
 from .config import entry_config
 from .const import (
     CONF_PUBLISH_WEBCAL,
@@ -27,7 +27,7 @@ from .const import (
     DOMAIN,
     NAME,
 )
-from .runtime import LibraryConfigEntry
+from .coordinator import LibraryConfigEntry
 
 WEBCAL_PATH = f"/api/{DOMAIN}/calendar/{{token}}.ics"
 DATA_WEBCAL_VIEW_REGISTERED = f"{DOMAIN}_webcal_view_registered"
@@ -83,23 +83,6 @@ def webcal_subscription_urls(hass: HomeAssistant, token: str) -> WebcalSubscript
     )
 
 
-def webcal_status(hass: HomeAssistant, enabled: bool, token: object) -> str:
-    """Return a safe options-flow status without logging the token."""
-
-    if not enabled or not isinstance(token, str) or not token:
-        return "Off"
-    try:
-        urls = webcal_subscription_urls(hass, token)
-    except NoURLAvailableError:
-        return "On, but no Home Assistant address is available to build the subscription URL."
-    scope = (
-        "external or cloud Home Assistant address"
-        if urls.external_url_configured
-        else "internal Home Assistant address"
-    )
-    return f"On — using an {scope}: {urls.webcal_url}"
-
-
 class FreeLibraryEventsCalendarFeedView(HomeAssistantView):
     """Serve the latest age-filtered coordinator cache as iCalendar."""
 
@@ -108,57 +91,49 @@ class FreeLibraryEventsCalendarFeedView(HomeAssistantView):
     requires_auth = False
 
     async def get(self, request: web.Request, token: str) -> web.Response:
-        """Return a calendar only when the opaque capability token matches."""
+        """Return a cache-aware calendar response for a matching token."""
 
-        return _calendar_response(request, token)
+        hass: HomeAssistant = request.app[KEY_HASS]
+        entry = _loaded_entry_for_token(hass, token)
+        if entry is None:
+            raise web.HTTPNotFound
+        data = entry.runtime_data.data
+        if data is None:
+            raise web.HTTPServiceUnavailable(headers={"Retry-After": "300"})
 
-    async def head(self, request: web.Request, token: str) -> web.Response:
-        """Return the same metadata as GET without transferring the calendar."""
+        config = entry_config(entry.data, entry.options)
+        last_modified = max(
+            _as_utc_second(data.fetched_at),
+            _as_utc_second(entry.modified_at),
+        )
+        body = render_icalendar(
+            build_calendar_items(data.events, config),
+            fetched_at=last_modified,
+            refresh_seconds=int(config[CONF_SCAN_INTERVAL]),
+            calendar_name=str(config[CONF_WEBCAL_NAME]),
+        ).encode("utf-8")
+        etag = f'"{sha256(body).hexdigest()}"'
+        cache_headers = {
+            "Cache-Control": "private, max-age=300, must-revalidate",
+            "ETag": etag,
+            "Last-Modified": format_datetime(last_modified, usegmt=True),
+        }
+        if _is_not_modified(request, etag, last_modified):
+            return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=cache_headers)
 
-        return _calendar_response(request, token)
+        return web.Response(
+            body=body,
+            status=HTTPStatus.OK,
+            headers={
+                **cache_headers,
+                "Content-Disposition": 'inline; filename="free-library-events.ics"',
+                "Content-Type": "text/calendar; charset=utf-8",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
-
-def _calendar_response(request: web.Request, token: str) -> web.Response:
-    """Build a cache-aware calendar response for GET or HEAD."""
-
-    hass: HomeAssistant = request.app[KEY_HASS]
-    entry = _loaded_entry_for_token(hass, token)
-    if entry is None:
-        raise web.HTTPNotFound
-    coordinator = entry.runtime_data
-    if coordinator.data is None:
-        raise web.HTTPServiceUnavailable(headers={"Retry-After": "300"})
-
-    config = entry_config(entry.data, entry.options)
-    last_modified = max(
-        _as_utc_second(coordinator.data.fetched_at),
-        _as_utc_second(entry.modified_at),
-    )
-    body = render_icalendar(
-        cached_calendar_items(coordinator.data.events, config),
-        fetched_at=last_modified,
-        refresh_seconds=int(config[CONF_SCAN_INTERVAL]),
-        calendar_name=str(config[CONF_WEBCAL_NAME]),
-    ).encode("utf-8")
-    etag = f'"{sha256(body).hexdigest()}"'
-    cache_headers = {
-        "Cache-Control": "private, max-age=300, must-revalidate",
-        "ETag": etag,
-        "Last-Modified": format_datetime(last_modified, usegmt=True),
-    }
-    if _is_not_modified(request, etag, last_modified):
-        return web.Response(status=HTTPStatus.NOT_MODIFIED, headers=cache_headers)
-
-    return web.Response(
-        body=body,
-        status=HTTPStatus.OK,
-        headers={
-            **cache_headers,
-            "Content-Disposition": 'inline; filename="free-library-events.ics"',
-            "Content-Type": "text/calendar; charset=utf-8",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    # aiohttp suppresses the response body for HEAD.
+    head = get
 
 
 def _as_utc_second(value: datetime) -> datetime:
@@ -253,8 +228,6 @@ def render_icalendar(
 
 
 def _format_utc(value: datetime) -> str:
-    """Format a datetime as an iCalendar UTC timestamp."""
-
     return _as_utc_second(value).strftime("%Y%m%dT%H%M%SZ")
 
 
@@ -293,16 +266,13 @@ def _fold_line(line: str) -> tuple[str, ...]:
     folded: list[str] = []
     current = ""
     current_octets = 0
-    content_limit = 75
     for character in line:
         character_octets = len(character.encode("utf-8"))
-        if current and current_octets + character_octets > content_limit:
-            folded.append(current if not folded else f" {current}")
-            current = character
-            current_octets = character_octets
-            content_limit = 74
-        else:
-            current += character
-            current_octets += character_octets
-    folded.append(current if not folded else f" {current}")
+        if current_octets + character_octets > 75:
+            folded.append(current)
+            current = " "
+            current_octets = 1
+        current += character
+        current_octets += character_octets
+    folded.append(current)
     return tuple(folded)

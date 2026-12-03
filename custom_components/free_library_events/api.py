@@ -10,10 +10,10 @@ from datetime import date, timedelta
 import aiohttp
 
 from .model import (
-    TRUSTED_PUBLISHER_HOSTS,
     Branch,
     Event,
     event_identity,
+    is_trusted_publisher_https_url,
     merge_events,
     parse_feed,
 )
@@ -88,7 +88,7 @@ class LibraryApiError(Exception):
         self.retryable = retryable
 
 
-def source_error_category(error: BaseException) -> str:
+def source_error_category(error: object) -> str:
     """Return an allow-listed category without retaining exception text."""
 
     if isinstance(error, LibraryApiError):
@@ -115,23 +115,6 @@ def _is_retryable_request_error(error: BaseException) -> bool:
     return bool(
         isinstance(error, aiohttp.ClientResponseError)
         and error.status in TRANSIENT_HTTP_STATUSES
-    )
-
-
-def _is_trusted_rss_url(url: str) -> bool:
-    """Return whether a source URL stays on the publisher's HTTPS boundary."""
-
-    try:
-        parsed = urllib.parse.urlparse(url)
-        port = parsed.port
-    except ValueError:
-        return False
-    return (
-        parsed.scheme == "https"
-        and (parsed.hostname or "").casefold() in TRUSTED_PUBLISHER_HOSTS
-        and parsed.username is None
-        and parsed.password is None
-        and port in (None, 443)
     )
 
 
@@ -187,7 +170,7 @@ class LibraryClient:
     async def _async_get(self, url: str) -> bytes:
         current_url = url
         for redirect_count in range(MAX_RSS_REDIRECTS + 1):
-            if not _is_trusted_rss_url(current_url):
+            if not is_trusted_publisher_https_url(current_url):
                 raise LibraryApiError(SOURCE_ERROR_UNSAFE_REDIRECT)
             async with self._session.get(
                 current_url,
@@ -241,20 +224,17 @@ class LibraryClient:
             return_exceptions=True,
         )
         events = list(base_feed.events)
-        successful_shards: list[BranchFeed] = []
+        shard_ids: set[str] = set()
         failures: list[str] = []
         blockers: list[TypeShardBlocker] = []
         for event_type, result in zip(OFFICIAL_EVENT_TYPES, results, strict=True):
             if isinstance(result, asyncio.CancelledError):
                 raise result
-            if isinstance(result, BaseException):
+            if not isinstance(result, BranchFeed):
                 failures.append(f"{event_type}: {source_error_category(result)}")
                 continue
-            if not isinstance(result, BranchFeed):
-                failures.append(f"{event_type}: {SOURCE_ERROR_UNEXPECTED}")
-                continue
-            successful_shards.append(result)
             events.extend(result.events)
+            shard_ids.update(event_identity(event) for event in result.events)
             if result.parsed_count != result.source_count:
                 reason = TYPE_SHARD_BLOCKER_PARSE_INCOMPLETE
             elif not result.ordered:
@@ -277,9 +257,6 @@ class LibraryClient:
 
         merged_events = merge_events(events)
         base_ids = {event_identity(event) for event in base_feed.events}
-        shard_ids = {
-            event_identity(event) for feed in successful_shards for event in feed.events
-        }
         base_prefix_recovered = base_ids <= shard_ids
         capped_last_dates = [
             blocker.last_event_date
@@ -290,11 +267,9 @@ class LibraryClient:
         expanded_through: date | None = None
         if (
             not failures
-            and len(successful_shards) == len(OFFICIAL_EVENT_TYPES)
             and base_prefix_recovered
             and len(capped_last_dates) == len(blockers)
         ):
-            # A capped, date-ordered type feed is complete before its last event date.
             expanded_through = (
                 min(capped_last_dates) - timedelta(days=1)
                 if capped_last_dates

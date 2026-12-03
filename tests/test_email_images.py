@@ -16,6 +16,16 @@ from custom_components.free_library_events import email_images
 from custom_components.free_library_events.model import BRANCHES, Event
 
 _PNG = b"\x89PNG\r\n\x1a\n" + (b"test" * 8)
+_STORAGE_BATCH = email_images.ImageDownloadBatch(
+    images=(
+        email_images.DownloadedImage(
+            "https://libwww.freelibrary.org/images/first.png", _PNG, ".png"
+        ),
+    ),
+    requested_count=1,
+    failure_count=0,
+    failure_examples=(),
+)
 
 
 class _Content:
@@ -95,6 +105,7 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batch.images[0].extension, ".png")
         self.assertEqual(batch.failure_count, 1)
         self.assertIn("Bad flyer", batch.failure_examples[0])
+        self.assertEqual(batch.fallback_urls, ())
         self.assertEqual(len(session.requests), 2)
         self.assertTrue(
             all(request[1]["allow_redirects"] is False for request in session.requests)
@@ -125,44 +136,37 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(private_detail, repr(batch))
         self.assertEqual(batch.fallback_urls, ())
 
-    async def test_image_count_limit_is_deterministic_and_observable(self) -> None:
+    async def test_image_batch_limits_keep_first_image_and_fall_back(self) -> None:
         first_url = "https://libwww.freelibrary.org/images/first.png"
         second_url = "https://libwww.freelibrary.org/images/second.png"
-        session = _Session({first_url: _Response(_PNG)})
-
-        with patch.object(email_images, "MAX_EMBEDDED_IMAGES", 1):
-            batch = await email_images.async_download_event_images(
-                session,  # type: ignore[arg-type]
-                [_event("First event", first_url), _event("Second event", second_url)],
-            )
-
-        self.assertEqual(batch.requested_count, 2)
-        self.assertEqual(len(batch.images), 1)
-        self.assertEqual(batch.failure_count, 1)
-        self.assertIn("count limit", batch.failure_examples[0])
-        self.assertEqual([request[0] for request in session.requests], [first_url])
-        self.assertEqual(batch.fallback_urls, (second_url,))
-
-    async def test_total_size_limit_keeps_earlier_images_and_falls_back(self) -> None:
-        first_url = "https://libwww.freelibrary.org/images/first.png"
-        second_url = "https://libwww.freelibrary.org/images/second.png"
-        session = _Session(
-            {
-                first_url: _Response(_PNG),
-                second_url: _Response(_PNG),
-            }
+        events = [_event("First event", first_url), _event("Second event", second_url)]
+        cases = (
+            ("MAX_EMBEDDED_IMAGES", 1, "count limit", [first_url]),
+            (
+                "MAX_TOTAL_IMAGE_BYTES",
+                len(_PNG) + 1,
+                "size limit",
+                [first_url, second_url],
+            ),
         )
-
-        with patch.object(email_images, "MAX_TOTAL_IMAGE_BYTES", len(_PNG) + 1):
-            batch = await email_images.async_download_event_images(
-                session,  # type: ignore[arg-type]
-                [_event("First event", first_url), _event("Second event", second_url)],
-            )
-
-        self.assertEqual([image.source_url for image in batch.images], [first_url])
-        self.assertEqual(batch.failure_count, 1)
-        self.assertIn("size limit", batch.failure_examples[0])
-        self.assertEqual(batch.fallback_urls, (second_url,))
+        for constant, limit, reason, requested in cases:
+            with (
+                self.subTest(limit=constant),
+                patch.object(email_images, constant, limit),
+            ):
+                session = _Session({url: _Response(_PNG) for url in requested})
+                batch = await email_images.async_download_event_images(
+                    session,  # type: ignore[arg-type]
+                    events,
+                )
+                self.assertEqual(batch.requested_count, 2)
+                self.assertEqual(
+                    [image.source_url for image in batch.images], [first_url]
+                )
+                self.assertEqual(batch.failure_count, 1)
+                self.assertIn(reason, batch.failure_examples[0])
+                self.assertEqual([request[0] for request in session.requests], requested)
+                self.assertEqual(batch.fallback_urls, (second_url,))
 
     async def test_rejects_non_publisher_image_urls_before_request(self) -> None:
         session = _Session({})
@@ -210,70 +214,40 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(bundle.source_url_to_layout[first_url], "hero")
 
-    async def test_rejects_redirects_to_nondefault_publisher_ports(self) -> None:
+    async def test_rejects_unsafe_or_excessive_image_redirects(self) -> None:
         first_url = "https://libwww.freelibrary.org/images/start.png"
-        unsafe_url = "https://libwww.freelibrary.org:8443/images/final.png"
-        session = _Session(
-            {
-                first_url: _Response(b"", 302, {"Location": unsafe_url}),
-            }
-        )
-
-        batch = await email_images.async_download_event_images(
-            session,  # type: ignore[arg-type]
-            [_event("Unsafe redirect", first_url)],
-        )
-
-        self.assertEqual([request[0] for request in session.requests], [first_url])
-        self.assertEqual(batch.images, ())
-        self.assertEqual(batch.failure_count, 1)
-
-    async def test_never_requests_off_domain_redirect_targets(self) -> None:
-        first_url = "https://libwww.freelibrary.org/images/start.png"
-        foreign_url = "https://example.test/image.png"
-        session = _Session({first_url: _Response(b"", 302, {"Location": foreign_url})})
-
-        batch = await email_images.async_download_event_images(
-            session,  # type: ignore[arg-type]
-            [_event("Off-domain redirect", first_url)],
-        )
-
-        self.assertEqual([request[0] for request in session.requests], [first_url])
-        self.assertEqual(batch.images, ())
-        self.assertEqual(batch.fallback_urls, ())
-        self.assertEqual(batch.failure_count, 1)
-        self.assertEqual(
-            batch.failure_examples,
-            ("Off-domain redirect: unsafe or excessive image redirect",),
-        )
-
-    async def test_stops_following_redirects_at_the_hop_limit(self) -> None:
-        urls = [
-            f"https://libwww.freelibrary.org/images/hop{index}.png"
-            for index in range(email_images.MAX_IMAGE_REDIRECTS + 3)
-        ]
-        session = _Session(
-            {
-                url: _Response(b"", 302, {"Location": next_url})
-                for url, next_url in itertools.pairwise(urls)
-            }
-        )
-
-        batch = await email_images.async_download_event_images(
-            session,  # type: ignore[arg-type]
-            [_event("Redirect chain", urls[0])],
-        )
-
-        self.assertEqual(
-            [request[0] for request in session.requests],
-            urls[: email_images.MAX_IMAGE_REDIRECTS + 1],
-        )
-        self.assertEqual(batch.images, ())
-        self.assertEqual(batch.failure_count, 1)
-        self.assertEqual(
-            batch.failure_examples,
-            ("Redirect chain: unsafe or excessive image redirect",),
-        )
+        for urls in (
+            [first_url, "https://libwww.freelibrary.org:8443/images/final.png"],
+            [first_url, "https://example.test/image.png"],
+            [
+                first_url,
+                *(
+                    f"https://libwww.freelibrary.org/images/hop{index}.png"
+                    for index in range(email_images.MAX_IMAGE_REDIRECTS + 1)
+                ),
+            ],
+        ):
+            with self.subTest(urls=urls):
+                session = _Session(
+                    {
+                        url: _Response(b"", 302, {"Location": next_url})
+                        for url, next_url in itertools.pairwise(urls)
+                    }
+                )
+                batch = await email_images.async_download_event_images(
+                    session,  # type: ignore[arg-type]
+                    [_event("Unsafe redirect", first_url)],
+                )
+                self.assertEqual(
+                    [request[0] for request in session.requests], urls[:-1]
+                )
+                self.assertEqual(batch.images, ())
+                self.assertEqual(batch.fallback_urls, ())
+                self.assertEqual(batch.failure_count, 1)
+                self.assertEqual(
+                    batch.failure_examples,
+                    ("Unsafe redirect: unsafe or excessive image redirect",),
+                )
 
     def test_reads_jpeg_dimensions(self) -> None:
         jpeg = (
@@ -292,17 +266,11 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
         unavailable_url = "https://libwww.freelibrary.org/images/unavailable.png"
         challenged_url = "https://libwww.freelibrary.org/images/challenged.png"
         missing_url = "https://libwww.freelibrary.org/images/missing.png"
-        invalid_url = "https://libwww.freelibrary.org/images/invalid.png"
-        unsafe_url = "https://libwww.freelibrary.org/images/redirect.png"
         session = _Session(
             {
                 unavailable_url: _Response(b"", 503),
                 challenged_url: _Response(b"challenge", 403),
                 missing_url: _Response(b"", 404),
-                invalid_url: _Response(b"not an image"),
-                unsafe_url: _Response(
-                    b"", 302, {"Location": "https://example.test/image.png"}
-                ),
             }
         )
 
@@ -312,35 +280,23 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                 _event("Unavailable", unavailable_url),
                 _event("Cloudflare challenge", challenged_url),
                 _event("Missing", missing_url),
-                _event("Invalid", invalid_url),
-                _event("Unsafe redirect", unsafe_url),
             ],
         )
 
         self.assertEqual(batch.fallback_urls, (unavailable_url, challenged_url))
-        self.assertEqual(batch.failure_count, 5)
+        self.assertEqual(batch.failure_count, 3)
 
     def test_storage_uses_cid_basenames_and_removes_only_managed_runs(self) -> None:
-        batch = email_images.ImageDownloadBatch(
-            images=(
-                email_images.DownloadedImage(
-                    "https://libwww.freelibrary.org/images/first.png", _PNG, ".png"
-                ),
-            ),
-            requested_count=1,
-            failure_count=0,
-            failure_examples=(),
-        )
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory) / "email-images"
-            bundle = email_images.store_downloaded_images(root, batch)
+            bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
             unmanaged = root / "keep-me"
             unmanaged.mkdir()
 
             self.assertEqual(len(bundle.paths), 1)
             self.assertEqual(Path(bundle.paths[0]).name, "event-01.png")
             self.assertEqual(
-                bundle.source_url_to_cid[batch.images[0].source_url],
+                bundle.source_url_to_cid[_STORAGE_BATCH.images[0].source_url],
                 "cid:event-01.png",
             )
             self.assertTrue(Path(bundle.paths[0]).is_file())
@@ -367,12 +323,6 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(email_images._image_dimensions(invalid, ".webp"))
 
     def test_storage_collision_preserves_the_existing_directory(self) -> None:
-        batch = email_images.ImageDownloadBatch(
-            images=(email_images.DownloadedImage("source", _PNG, ".png"),),
-            requested_count=1,
-            failure_count=0,
-            failure_examples=(),
-        )
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             with patch.object(email_images, "uuid4") as new_uuid:
@@ -382,7 +332,7 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                 retained_file = existing / "retain.txt"
                 retained_file.write_text("Existing data", encoding="utf-8")
                 with self.assertRaises(FileExistsError):
-                    email_images.store_downloaded_images(root, batch)
+                    email_images.store_downloaded_images(root, _STORAGE_BATCH)
                 self.assertEqual(
                     retained_file.read_text(encoding="utf-8"), "Existing data"
                 )
@@ -390,20 +340,14 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
     def test_cleanup_tolerates_expiry_removing_the_root_during_enumeration(
         self,
     ) -> None:
-        batch = email_images.ImageDownloadBatch(
-            images=(email_images.DownloadedImage("source", _PNG, ".png"),),
-            requested_count=1,
-            failure_count=0,
-            failure_examples=(),
-        )
         original_iterdir = Path.iterdir
-        for stale_only in (False, True):
+        for cutoff in (None, 200):
             with (
-                self.subTest(stale_only=stale_only),
+                self.subTest(cutoff=cutoff),
                 tempfile.TemporaryDirectory() as temporary_directory,
             ):
                 root = Path(temporary_directory) / "email-images"
-                bundle = email_images.store_downloaded_images(root, batch)
+                bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
                 run_directory = bundle.run_directory
                 assert run_directory is not None
 
@@ -417,50 +361,35 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                     return original_iterdir(directory)
 
                 with patch.object(Path, "iterdir", expire_before_enumeration):
-                    if stale_only:
-                        email_images.purge_stale_image_runs(root, 200)
-                    else:
-                        email_images.purge_stored_image_runs(root)
+                    email_images.purge_stored_image_runs(root, cutoff)
                 self.assertFalse(root.exists())
 
     def test_stale_cleanup_preserves_fresh_managed_run(self) -> None:
-        batch = email_images.ImageDownloadBatch(
-            images=(email_images.DownloadedImage("source", _PNG, ".png"),),
-            requested_count=1,
-            failure_count=0,
-            failure_examples=(),
-        )
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory) / "email-images"
-            stale = email_images.store_downloaded_images(root, batch)
-            fresh = email_images.store_downloaded_images(root, batch)
+            stale = email_images.store_downloaded_images(root, _STORAGE_BATCH)
+            fresh = email_images.store_downloaded_images(root, _STORAGE_BATCH)
             stale_marker = stale.run_directory / ".managed-by-free-library-events"
             os.utime(stale_marker, (100, 100))
 
-            email_images.purge_stale_image_runs(root, 200)
+            email_images.purge_stored_image_runs(root, 200)
 
             self.assertFalse(stale.run_directory.exists())
             self.assertTrue(fresh.run_directory.exists())
 
     def test_cleanup_preserves_files_when_enumeration_is_unavailable(self) -> None:
-        batch = email_images.ImageDownloadBatch(
-            images=(email_images.DownloadedImage("source", _PNG, ".png"),),
-            requested_count=1,
-            failure_count=0,
-            failure_examples=(),
-        )
-        for stale_only in (False, True):
+        for cutoff in (None, 200):
             for error_type, partial in ((PermissionError, False), (OSError, True)):
                 with (
                     self.subTest(
-                        stale_only=stale_only,
+                        cutoff=cutoff,
                         error_type=error_type,
                         partial=partial,
                     ),
                     tempfile.TemporaryDirectory() as temporary_directory,
                 ):
                     root = Path(temporary_directory) / "email-images"
-                    bundle = email_images.store_downloaded_images(root, batch)
+                    bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
                     run_directory = bundle.run_directory
                     assert run_directory is not None
                     marker = run_directory / ".managed-by-free-library-events"
@@ -480,10 +409,7 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                     with patch.object(
                         Path, "iterdir", return_value=unavailable_children()
                     ):
-                        if stale_only:
-                            email_images.purge_stale_image_runs(root, 200)
-                        else:
-                            email_images.purge_stored_image_runs(root)
+                        email_images.purge_stored_image_runs(root, cutoff)
 
                     self.assertEqual(Path(bundle.paths[0]).read_bytes(), _PNG)
                     self.assertTrue(marker.is_file())

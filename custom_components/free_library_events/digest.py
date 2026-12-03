@@ -18,10 +18,12 @@ from .email_render import (
     render_plain_text,
     subject_week_range,
 )
-from .matching import matching_events
+from .matching import classify_event, include_fit
 from .model import (
     Branch,
     Event,
+    FitRank,
+    _event_merge_priority,
     event_identity,
     event_is_active,
     merge_events,
@@ -49,20 +51,38 @@ def select_digest_events(
         for event in merge_events(events)
         if week_start <= event.event_date <= week_end and event_is_active(event)
     ]
-    return weekly_events, matching_events(
-        weekly_events,
-        birth_date,
-        filter_mode,
-        week_start,
-        week_end,
+    rank_order = {"best": 0, "good": 1, "possible": 2, "broad": 3}
+    included: list[tuple[Event, FitRank]] = []
+    for event in weekly_events:
+        fit = classify_event(event, birth_date)
+        if include_fit(fit, filter_mode):
+            included.append((event, fit))
+    included.sort(
+        key=lambda item: (
+            item[0].starts_at,
+            rank_order[item[1]],
+            item[0].branch.name,
+            item[0].title,
+            _event_merge_priority(item[0]),
+        )
     )
+    return weekly_events, [event for event, _ in included]
 
 
-def _display_event(event: Event) -> Event:
+def _display_event(
+    event: Event,
+    image_url_overrides: Mapping[str, str] | None = None,
+    image_layout_overrides: Mapping[str, Literal["side", "hero"]] | None = None,
+) -> Event:
     """Return an email-bounded event while preserving source data upstream."""
 
     description = bounded_text(event.description, MAX_CARD_DESCRIPTION_CHARS)
     truncated = description != " ".join(event.description.split())
+    identity = (
+        event_identity(event)
+        if image_url_overrides is not None or image_layout_overrides is not None
+        else ""
+    )
     return replace(
         event,
         description=description,
@@ -70,6 +90,16 @@ def _display_event(event: Event) -> Event:
         description_truncated=truncated,
         weather_location_conditional=bool(event_location_note(event)),
         display_highlights=event_chip_specs(event),
+        image_url=(
+            image_url_overrides.get(identity, "")
+            if image_url_overrides is not None
+            else event.image_url
+        ),
+        image_layout=(
+            image_layout_overrides.get(identity, "side")
+            if image_layout_overrides is not None
+            else event.image_layout
+        ),
     )
 
 
@@ -103,9 +133,7 @@ def _render_budgeted_html(
         key=lambda event: distance_priority(event, distance_by_branch_code),
     )
     omitted_count = initially_omitted_count
-    # The caller caps candidates at MAX_EMAIL_EVENTS. Keep both representations
-    # only for this invocation, keyed by the complete displayed event (including
-    # image/CID overrides), rather than its source identity alone.
+    # Card markup depends on display fields including image/CID overrides.
     rendered_cards = {
         (event, compact): render_event_card(
             event, duration_minutes=duration_minutes, compact=compact
@@ -113,8 +141,7 @@ def _render_budgeted_html(
         for event in rendered_events
         for compact in (False, True)
     }
-    # URL eligibility is stable for this invocation. Reuse it when trying smaller
-    # event sets instead of rebuilding each URL for every footer and preheader.
+    # URL eligibility stays the same as the budget loop removes events.
     calendar_link_ids = frozenset(
         event_identity(event)
         for event in rendered_events
@@ -144,44 +171,34 @@ def _render_budgeted_html(
         )
 
     compact_html = render(frozenset())
-    while len(compact_html.encode("utf-8")) > MAX_DIGEST_HTML_BYTES and rendered_events:
-        removed = priority.pop()
-        rendered_events.remove(removed)
+    html_bytes = len(compact_html.encode("utf-8"))
+    nearest_delta = full_card_delta(priority[0]) if priority else 0
+    # Keep the last compact card when making room for a full card.
+    while priority and (
+        html_bytes > MAX_DIGEST_HTML_BYTES
+        or (len(priority) > 1 and html_bytes + nearest_delta > MAX_DIGEST_HTML_BYTES)
+    ):
+        rendered_events.remove(priority.pop())
         omitted_count += 1
         compact_html = render(frozenset())
+        html_bytes = len(compact_html.encode("utf-8"))
 
-    html_bytes = len(compact_html.encode("utf-8"))
-    if priority:
-        nearest_delta = full_card_delta(priority[0])
-        while len(priority) > 1 and html_bytes + nearest_delta > MAX_DIGEST_HTML_BYTES:
-            removed = priority.pop()
-            rendered_events.remove(removed)
-            omitted_count += 1
-            compact_html = render(frozenset())
-            html_bytes = len(compact_html.encode("utf-8"))
-
-    full_ids: set[str] = set()
+    full_ids: list[str] = []
     for event in priority:
-        identity = event_identity(event)
         delta = full_card_delta(event)
         if html_bytes + delta <= MAX_DIGEST_HTML_BYTES:
-            full_ids.add(identity)
+            full_ids.append(event_identity(event))
             html_bytes += delta
 
-    frozen_ids = frozenset(full_ids)
-    rendered = render(frozen_ids)
     # Card deltas cannot account for every shared header change (for example,
     # adding the first photo). Enforce the contract on the final representation.
-    while full_ids and len(rendered.encode("utf-8")) > MAX_DIGEST_HTML_BYTES:
-        farthest_full = next(
-            event_identity(event)
-            for event in reversed(priority)
-            if event_identity(event) in full_ids
-        )
-        full_ids.remove(farthest_full)
+    while full_ids:
         frozen_ids = frozenset(full_ids)
         rendered = render(frozen_ids)
-    return rendered, rendered_events, frozen_ids, omitted_count
+        if len(rendered.encode("utf-8")) <= MAX_DIGEST_HTML_BYTES:
+            return rendered, rendered_events, frozen_ids, omitted_count
+        full_ids.pop()
+    return compact_html, rendered_events, frozenset(), omitted_count
 
 
 def build_digest(
@@ -216,35 +233,23 @@ def build_digest(
         week_end=week_end,
     )
     source_included = included
-    included = [
-        replace(
-            _display_event(event),
-            image_url=(
-                image_url_overrides.get(event_identity(event), "")
-                if image_url_overrides is not None
-                else event.image_url
-            ),
-            image_layout=(
-                image_layout_overrides.get(event_identity(event), "side")
-                if image_layout_overrides is not None
-                else event.image_layout
-            ),
-        )
-        for event in included
-    ]
     distances = distance_by_branch_code or {}
-    budget_priority = sorted(
-        included,
-        key=lambda event: distance_priority(event, distances),
-    )
-    initially_omitted_count = max(0, len(budget_priority) - MAX_EMAIL_EVENTS)
+    initially_omitted_count = max(0, len(included) - MAX_EMAIL_EVENTS)
     if initially_omitted_count:
+        budget_priority = sorted(
+            included,
+            key=lambda event: distance_priority(event, distances),
+        )
         kept_identities = {
             event_identity(event) for event in budget_priority[:MAX_EMAIL_EVENTS]
         }
         included = [
             event for event in included if event_identity(event) in kept_identities
         ]
+    included = [
+        _display_event(event, image_url_overrides, image_layout_overrides)
+        for event in included
+    ]
     rendered_html, email_events, full_event_ids, email_omitted_count = (
         _render_budgeted_html(
             included,

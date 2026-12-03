@@ -25,7 +25,6 @@ from homeassistant.helpers.selector import (
 
 from .config import (
     entry_options,
-    entry_profile,
     normalize_options,
     normalize_profile,
     updated_entry_options,
@@ -41,7 +40,6 @@ from .const import (
     CONF_WEBCAL_NAME,
     CONF_WEBCAL_TOKEN,
     CONFIG_ENTRY_MINOR_VERSION,
-    DEFAULT_WEBCAL_NAME,
     DOMAIN,
     MAX_CALENDAR_DURATION,
     MAX_SCAN_INTERVAL,
@@ -50,26 +48,22 @@ from .const import (
     NAME,
 )
 from .model import BRANCHES, FILTER_MODES
-from .webcal import webcal_status, webcal_subscription_urls
+from .webcal import webcal_subscription_urls
 
 
 def _profile_schema(defaults: dict[str, Any]) -> probatio.Schema:
     """Return required profile and source-selection fields."""
 
-    birth_date_key = (
-        probatio.Required(CONF_BIRTH_DATE, default=defaults[CONF_BIRTH_DATE])
-        if CONF_BIRTH_DATE in defaults
-        else probatio.Required(CONF_BIRTH_DATE)
-    )
-    child_name_key = (
-        probatio.Required(CONF_CHILD_NAME, default=defaults[CONF_CHILD_NAME])
-        if CONF_CHILD_NAME in defaults
-        else probatio.Required(CONF_CHILD_NAME)
-    )
     return probatio.Schema(
         {
-            child_name_key: TextSelector(),
-            birth_date_key: DateSelector(),
+            probatio.Required(
+                CONF_CHILD_NAME,
+                default=defaults.get(CONF_CHILD_NAME, probatio.UNDEFINED),
+            ): TextSelector(),
+            probatio.Required(
+                CONF_BIRTH_DATE,
+                default=defaults.get(CONF_BIRTH_DATE, probatio.UNDEFINED),
+            ): DateSelector(),
             probatio.Required(
                 CONF_BRANCHES, default=defaults[CONF_BRANCHES]
             ): SelectSelector(
@@ -127,11 +121,11 @@ def _webcal_schema(defaults: dict[str, Any]) -> probatio.Schema:
         {
             probatio.Required(
                 CONF_PUBLISH_WEBCAL,
-                default=bool(defaults.get(CONF_PUBLISH_WEBCAL, False)),
+                default=bool(defaults[CONF_PUBLISH_WEBCAL]),
             ): BooleanSelector(),
             probatio.Required(
                 CONF_WEBCAL_NAME,
-                default=defaults.get(CONF_WEBCAL_NAME, DEFAULT_WEBCAL_NAME),
+                default=defaults[CONF_WEBCAL_NAME],
             ): TextSelector(),
         }
     )
@@ -184,7 +178,7 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Update required profile and branch-selection data."""
 
         entry = self._get_reconfigure_entry()
-        current = entry_profile(entry.data, entry.options)
+        current = normalize_profile({**entry.data, **entry.options})
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -194,7 +188,7 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 return self.async_update_reload_and_abort(
                     entry,
-                    data={**dict(entry.data), **profile},
+                    data={**entry.data, **profile},
                     reason="reconfigure_successful",
                     reload_even_if_entry_is_unchanged=False,
                 )
@@ -211,14 +205,18 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 WEBCAL_ONLY_OPTIONS = frozenset(
     {CONF_PUBLISH_WEBCAL, CONF_WEBCAL_NAME, CONF_WEBCAL_TOKEN}
 )
+_WEBCAL_URL_UNAVAILABLE = (
+    "On, but no Home Assistant address is available to build the subscription URL."
+)
 _MISSING = object()
+
+type _EntryOwner = tuple[dict[str, Any], dict[str, Any]]
 
 
 class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     """Manage optional behavior and calendar publication."""
 
-    _pending_options: dict[str, Any] | None = None
-    _pending_owner: tuple[dict[str, Any], dict[str, Any]] | None = None
+    _pending: tuple[_EntryOwner, dict[str, Any]] | None = None
 
     def _save_options(self, options: dict[str, Any]) -> ConfigFlowResult:
         """Save options, reloading unless only live-read webcal keys changed."""
@@ -236,7 +234,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         self.automatic_reload = not changed <= WEBCAL_ONLY_OPTIONS
         return self.async_create_entry(data=options)
 
-    def _entry_owner(self) -> tuple[dict[str, Any], dict[str, Any]]:
+    def _entry_owner(self) -> _EntryOwner:
         """Return the complete mutable config-entry owner."""
 
         return dict(self.config_entry.data), dict(self.config_entry.options)
@@ -244,27 +242,24 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     def _stage_options(self, normalized_options: dict[str, Any]) -> None:
         """Retain an accepted owner snapshot and its proposed replacement."""
 
-        self._pending_owner = self._entry_owner()
-        self._pending_options = updated_entry_options(
-            self._pending_owner[1], normalized_options
-        )
-
-    def _clear_pending_options(self) -> None:
-        """Discard a staged options replacement."""
-
-        self._pending_owner = None
-        self._pending_options = None
+        owner = self._entry_owner()
+        self._pending = (owner, updated_entry_options(owner[1], normalized_options))
 
     def _webcal_placeholders(self, options: dict[str, Any]) -> dict[str, str]:
-        """Describe the private calendar feed state without exposing its token."""
+        """Describe the subscription state from normalized options."""
 
-        return {
-            "webcal_status": webcal_status(
-                self.hass,
-                bool(options[CONF_PUBLISH_WEBCAL]),
-                options.get(CONF_WEBCAL_TOKEN),
-            )
-        }
+        if (token := options.get(CONF_WEBCAL_TOKEN)) is None:
+            return {"webcal_status": "Off"}
+        try:
+            urls = webcal_subscription_urls(self.hass, token)
+        except NoURLAvailableError:
+            return {"webcal_status": _WEBCAL_URL_UNAVAILABLE}
+        scope = (
+            "external or cloud Home Assistant address"
+            if urls.external_url_configured
+            else "internal Home Assistant address"
+        )
+        return {"webcal_status": f"On — using an {scope}: {urls.webcal_url}"}
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -274,7 +269,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         del user_input
         current = entry_options(self.config_entry.data, self.config_entry.options)
         menu_options = ["behavior", "webcal"]
-        if current[CONF_PUBLISH_WEBCAL] and current.get(CONF_WEBCAL_TOKEN):
+        if CONF_WEBCAL_TOKEN in current:
             menu_options.append("regenerate_webcal")
         return self.async_show_menu(
             step_id="init",
@@ -310,11 +305,11 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Enable, disable, or rename the private calendar feed."""
 
-        if self._pending_options is not None:
-            if self._pending_owner != self._entry_owner():
-                self._clear_pending_options()
+        if self._pending is not None:
+            owner, current = self._pending
+            if owner != self._entry_owner():
+                self._pending = None
                 return self.async_abort(reason="options_changed")
-            current = entry_options(self.config_entry.data, self._pending_options)
         else:
             current = entry_options(self.config_entry.data, self.config_entry.options)
         errors: dict[str, str] = {}
@@ -328,7 +323,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
                     return self._save_options(
                         updated_entry_options(self.config_entry.options, options)
                     )
-                if not options.get(CONF_WEBCAL_TOKEN):
+                if CONF_WEBCAL_TOKEN not in options:
                     options[CONF_WEBCAL_TOKEN] = token_urlsafe(32)
                 self._stage_options(options)
                 return await self.async_step_webcal_url()
@@ -346,7 +341,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         """Confirm invalidation and replace the private feed token."""
 
         current = entry_options(self.config_entry.data, self.config_entry.options)
-        if not current[CONF_PUBLISH_WEBCAL] or not current.get(CONF_WEBCAL_TOKEN):
+        if CONF_WEBCAL_TOKEN not in current:
             return await self.async_step_webcal()
         if user_input is not None:
             current[CONF_WEBCAL_TOKEN] = token_urlsafe(32)
@@ -362,25 +357,24 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Display both subscription URL schemes before saving."""
 
-        if self._pending_options is None:
+        if self._pending is None:
             return await self.async_step_init()
+        owner, pending_options = self._pending
         if user_input is not None:
-            if self._pending_owner != self._entry_owner():
-                self._clear_pending_options()
+            owner_changed = owner != self._entry_owner()
+            self._pending = None
+            if owner_changed:
                 return self.async_abort(reason="options_changed")
-            pending_options = self._pending_options
-            self._clear_pending_options()
             return self._save_options(pending_options)
-        token = self._pending_options[CONF_WEBCAL_TOKEN]
+        token = pending_options[CONF_WEBCAL_TOKEN]
         try:
             urls = webcal_subscription_urls(self.hass, token)
         except NoURLAvailableError:
-            pending_options = self._pending_options
             return self.async_show_form(
                 step_id="webcal",
                 data_schema=_webcal_schema(pending_options),
                 errors={"base": "webcal_url_unavailable"},
-                description_placeholders=self._webcal_placeholders(pending_options),
+                description_placeholders={"webcal_status": _WEBCAL_URL_UNAVAILABLE},
             )
         return self.async_show_form(
             step_id="webcal_url",

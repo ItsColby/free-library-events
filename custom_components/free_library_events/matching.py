@@ -3,18 +3,16 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from datetime import date
 
 from .model import (
     ADULT_START_MONTHS,
+    AGE_CATEGORY_ORDER,
     AGE_CATEGORY_WINDOWS,
     FILTER_MODE_FITS,
     Event,
     FitRank,
     age_in_months,
-    event_is_active,
-    merge_events,
 )
 
 AGE_RANGE_RE = re.compile(
@@ -61,12 +59,8 @@ _SUPERVISED_TRAIL_RE = re.compile(
 )
 
 
-def _is_month_unit(unit: str | None) -> bool:
-    return bool(unit and unit.lower().startswith(("month", "mo")))
-
-
-def _to_months(value: int, unit: str | None) -> float:
-    return float(value) if _is_month_unit(unit) else value * 12.0
+def _months_per_unit(unit: str | None) -> int:
+    return 1 if unit and unit.lower().startswith("mo") else 12
 
 
 def _is_broad_years_only_upper_limit(
@@ -91,30 +85,25 @@ def _has_age_range_evidence(match: re.Match[str]) -> bool:
 
 
 def _age_range_contains(match: re.Match[str], child_months: float) -> bool:
-    low_unit = match.group("low_unit") or match.group("high_unit")
-    high_unit = match.group("high_unit") or match.group("low_unit")
-    low = _to_months(int(match.group("low")), low_unit)
-    high = _to_months(int(match.group("high")), high_unit)
-    margin = 1 if _is_month_unit(high_unit) else 12
-    return low <= child_months < high + margin
+    low_unit = match.group("low_unit")
+    high_unit = match.group("high_unit")
+    low = int(match.group("low")) * _months_per_unit(low_unit or high_unit)
+    upper = (int(match.group("high")) + 1) * _months_per_unit(high_unit or low_unit)
+    return low <= child_months < upper
 
 
 def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa: C901
     match = NEWBORN_RANGE_RE.search(text)
     if match:
         high_unit = match.group("high_unit")
-        high = _to_months(int(match.group("high")), high_unit)
-        margin = 1 if _is_month_unit(high_unit) else 12
-        return "best" if child_months < high + margin else "exclude"
+        upper = (int(match.group("high")) + 1) * _months_per_unit(high_unit)
+        return "best" if child_months < upper else "exclude"
 
     for match in AGE_RANGE_RE.finditer(text):
         if not _has_age_range_evidence(match):
             continue
         if _age_range_contains(match, child_months):
             return "best"
-        # Only an immediate, explicit alternative can extend this audience.
-        # Other prose, role labels, and session/time qualifiers keep the first
-        # range authoritative rather than combining unrelated ages.
         current_range = match
         while connector := _AGE_RANGE_OR_RE.match(text, current_range.end()):
             alternative = AGE_RANGE_RE.match(text, connector.end())
@@ -134,9 +123,8 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
             continue
         upper_value = int(match.group("value"))
         upper_unit = match.group("unit")
-        upper = _to_months(upper_value, upper_unit)
-        margin = 1 if _is_month_unit(upper_unit) else 12
-        if child_months < upper + margin:
+        upper = (upper_value + 1) * _months_per_unit(upper_unit)
+        if child_months < upper:
             if _is_broad_years_only_upper_limit(upper_value, upper_unit, child_months):
                 return "broad"
             return "best"
@@ -147,7 +135,7 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
         if not (upper_unit or match.group("context") or match.group("age_prefix")):
             continue
         upper_value = int(match.group("value"))
-        upper = _to_months(upper_value, upper_unit)
+        upper = upper_value * _months_per_unit(upper_unit)
         if _MINIMUM_AGE_LEAD_RE.search(
             text, 0, match.start()
         ) and not _SUPERVISED_TRAIL_RE.match(text, match.end()):
@@ -263,30 +251,18 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
         return "best"
 
     audience_text = f"{event.title}\n{event.description}".lower()
-    baby_audience = bool(
-        _BABY_AUDIENCE_RE.search(audience_text)
-        or _BABY_PROGRAM_TITLE.search(event.title.lower())
+    title_text = event.title.lower()
+    baby_audience = _BABY_AUDIENCE_RE.search(audience_text) or (
+        _BABY_PROGRAM_TITLE.search(title_text)
     )
-    adult_audience = bool(_ADULT_AUDIENCE_RE.search(text))
-
-    windows = {
-        category: (minimum, maximum)
-        for category, minimum, maximum in AGE_CATEGORY_WINDOWS
-    }
-    for category, audience in (
-        ("Baby", baby_audience),
-        *(
-            (
-                category,
-                bool(
-                    pattern.search(audience_text) or title.search(event.title.lower())
-                ),
-            )
-            for category, _, pattern, title in _GROUP_AUDIENCES
-        ),
-    ):
-        minimum, maximum = windows[category]
-        if audience and minimum <= child_months < maximum:
+    _, minimum, maximum = AGE_CATEGORY_WINDOWS[AGE_CATEGORY_ORDER["Baby"]]
+    if baby_audience and minimum <= child_months < maximum:
+        return "best"
+    for category, _, pattern, program_title in _GROUP_AUDIENCES:
+        _, minimum, maximum = AGE_CATEGORY_WINDOWS[AGE_CATEGORY_ORDER[category]]
+        if minimum <= child_months < maximum and (
+            pattern.search(audience_text) or program_title.search(title_text)
+        ):
             return "best"
 
     if child_months < 36 and any(
@@ -324,18 +300,13 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
     if child_months < 72 and ("range of ages" in text or "playgroup" in text):
         return "possible"
 
-    # A published category remains stronger than generic title inference, but
-    # explicit inclusive language above can correct a category that is too
-    # narrow for the event's own description.
     if event.age_categories:
         return "exclude"
 
-    if any(
-        (
-            baby_audience,
-            *(bare.search(text) for _, bare, _, _ in _GROUP_AUDIENCES),
-            adult_audience,
-        )
+    if (
+        baby_audience
+        or _ADULT_AUDIENCE_RE.search(text)
+        or any(bare.search(text) for _, bare, _, _ in _GROUP_AUDIENCES)
     ):
         return "exclude"
 
@@ -362,38 +333,3 @@ def include_fit(fit: FitRank, filter_mode: str) -> bool:
         return fit in FILTER_MODE_FITS[filter_mode]
     except KeyError:
         raise ValueError(f"Unsupported filter mode: {filter_mode}") from None
-
-
-def matching_events(
-    events: Sequence[Event],
-    birth_date: date,
-    filter_mode: str,
-    start_date: date,
-    end_date: date,
-) -> list[Event]:
-    """Return deduplicated, sorted, included events in a date range."""
-
-    relevant_events = [
-        event
-        for event in merge_events(events)
-        if start_date <= event.event_date <= end_date and event_is_active(event)
-    ]
-
-    rank_order = {"best": 0, "good": 1, "possible": 2, "broad": 3}
-    included: list[tuple[Event, FitRank]] = []
-    for event in relevant_events:
-        fit = classify_event(event, birth_date)
-        if include_fit(fit, filter_mode):
-            included.append((event, fit))
-    return [
-        event
-        for event, _ in sorted(
-            included,
-            key=lambda item: (
-                item[0].starts_at,
-                rank_order[item[1]],
-                item[0].branch.name,
-                item[0].title,
-            ),
-        )
-    ]
