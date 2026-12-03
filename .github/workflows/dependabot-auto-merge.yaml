@@ -19,9 +19,9 @@ jobs:
       || startsWith(github.head_ref, 'dependabot/pre_commit/'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions:
-      contents: write # gh pr merge --auto enables auto-merge on the PR
-      pull-requests: write # gh pr merge --auto enables auto-merge on the PR
+    permissions: # Required by gh pr merge --auto.
+      contents: write
+      pull-requests: write
     steps:
       - run: gh pr merge --auto --squash "$PR_URL"
         env:

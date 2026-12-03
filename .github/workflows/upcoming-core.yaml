@@ -1,10 +1,6 @@
 name: Upcoming Core
 
-# Advisory lane: tests the integration against the newest test-harness release
-# pip resolves, with the Home Assistant Core that release pins. A Core beta is
-# tested only once the harness publishes a build pinning it; --pre does not
-# select one by itself. It is a separate workflow and not part of the Validate
-# release gate, so a failure never blocks a pull request.
+# A Core prerelease is tested only when the resolved harness pins it.
 
 on:
   schedule:
@@ -44,7 +40,6 @@ jobs:
           print(next(d for d in group if d.startswith("mypy==")))
           PY
           )"
-          # --pre deliberately admits pre-release dependencies of the harness.
           python -m pip install --pre pytest-homeassistant "$mypy_pin"
           python -m pip check
       - name: Report resolved Core against the pin
