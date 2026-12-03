@@ -176,10 +176,9 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         minutes = f"{namespace['MIN_CALENDAR_DURATION']} to {namespace['MAX_CALENDAR_DURATION']} minutes"
         seconds = f"{namespace['MIN_SCAN_INTERVAL']} to {namespace['MAX_SCAN_INTERVAL']} seconds"
         translations = _json_file(INTEGRATION / "translations/en.json")
-        for section in ("config", "options"):
-            errors = translations[section]["error"]
-            self.assertIn(minutes, errors["invalid_calendar_duration"])
-            self.assertIn(seconds, errors["invalid_scan_interval"])
+        errors = translations["options"]["error"]
+        self.assertIn(minutes, errors["invalid_calendar_duration"])
+        self.assertIn(seconds, errors["invalid_scan_interval"])
         dash = chr(0x2013)
         usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
         self.assertIn(

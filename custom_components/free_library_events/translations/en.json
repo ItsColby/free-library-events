@@ -39,9 +39,6 @@
       "birth_date_in_future": "Choose a birth date on or before today.",
       "branch_required": "Choose at least one library branch.",
       "invalid_branches": "Choose branches from the supplied list.",
-      "invalid_filter_mode": "Choose Strict, Recommended, or Broad.",
-      "invalid_calendar_duration": "Enter a whole number from 15 to 240 minutes.",
-      "invalid_scan_interval": "Enter a whole number from 900 to 86400 seconds.",
       "invalid_config": "Review the values in this form and try saving again."
     },
     "abort": {
