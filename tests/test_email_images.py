@@ -165,7 +165,9 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(batch.failure_count, 1)
                 self.assertIn(reason, batch.failure_examples[0])
-                self.assertEqual([request[0] for request in session.requests], requested)
+                self.assertEqual(
+                    [request[0] for request in session.requests], requested
+                )
                 self.assertEqual(batch.fallback_urls, (second_url,))
 
     async def test_rejects_non_publisher_image_urls_before_request(self) -> None:

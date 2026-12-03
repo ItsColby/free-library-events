@@ -1652,7 +1652,9 @@ class DigestTests(unittest.TestCase):
                     email_render.event_calendar_location(event),
                     "Location depends on weather; check the official listing",
                 )
-                labels = {label for _kind, label in email_render.event_chip_specs(event)}
+                labels = {
+                    label for _kind, label in email_render.event_chip_specs(event)
+                }
                 self.assertNotIn("Weather affects location", labels)
                 self.assertNotIn("Weather dependent", labels)
 
