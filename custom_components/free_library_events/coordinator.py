@@ -665,12 +665,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                 statuses[key] = result
                 continue
             category = source_error_category(result)
-            if isinstance(result, BaseException):
-                _LOGGER.warning("Unable to expand %s (%s)", source_label(key), category)
-            else:
-                _LOGGER.warning(
-                    "Unexpected expansion response from %s", source_label(key)
-                )
+            _LOGGER.warning("Unable to expand %s (%s)", source_label(key), category)
             statuses[key] = replace(
                 statuses[key],
                 type_shards_queried=len(OFFICIAL_EVENT_TYPES),
