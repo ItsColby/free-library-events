@@ -18,6 +18,25 @@ def _json_file(path: Path) -> dict[str, object]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _module_constants(path: Path) -> dict[str, int]:
+    """Evaluate a module's integer constants without importing Home Assistant."""
+
+    constants: dict[str, int] = {}
+    for node in ast.parse(path.read_text(encoding="utf-8")).body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and node.targets[0].id.startswith("MAX_")
+            and isinstance(node.value, (ast.Constant, ast.BinOp))
+        ):
+            constants[node.targets[0].id] = eval(  # noqa: S307
+                compile(ast.Expression(node.value), str(path), "eval"),
+                {"__builtins__": {}},
+            )
+    return constants
+
+
 def _exact_core_pin(group: str) -> str:
     """Read one exact stable Home Assistant pin from a pyproject dependency group."""
 
@@ -176,6 +195,14 @@ class HomeAssistantMetadataTests(unittest.TestCase):
             usage,
         )
         self.assertIn(f"1{dash}{namespace['MAX_WEBCAL_NAME_LENGTH']} c", usage)
+        images = _module_constants(INTEGRATION / "email_images.py")
+        digest = _module_constants(INTEGRATION / "digest.py")
+        mib = 1024 * 1024
+        self.assertIn(f"{images['MAX_EMBEDDED_IMAGES']} unique images", usage)
+        self.assertIn(f"{images['MAX_IMAGE_BYTES'] // mib} MiB per image", usage)
+        self.assertIn(f"{images['MAX_TOTAL_IMAGE_BYTES'] // mib} MiB total", usage)
+        self.assertIn(f"{digest['MAX_DIGEST_HTML_BYTES']:,} HTML bytes", usage)
+        self.assertIn(f"{digest['MAX_EMAIL_EVENTS']} events", usage)
 
     def test_translations_hold_no_unresolved_key_references(self) -> None:
         text = (INTEGRATION / "translations/en.json").read_text(encoding="utf-8")
