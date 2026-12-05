@@ -46,7 +46,7 @@ class _Response:
         headers: dict[str, str] | None = None,
     ) -> None:
         self.status = status
-        self.content_length = len(content)
+        self.content_length: int | None = len(content)
         self.content = _Content(content)
         self.headers = headers or {}
 
@@ -169,6 +169,28 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                     [request[0] for request in session.requests], requested
                 )
                 self.assertEqual(batch.fallback_urls, (second_url,))
+
+    async def test_per_image_size_cap_rejects_declared_and_streamed_overflow(
+        self,
+    ) -> None:
+        url = "https://libwww.freelibrary.org/images/first.png"
+        declared = _Response(_PNG)
+        declared.content_length = len(_PNG) + 1
+        streamed = _Response(_PNG)
+        streamed.content_length = None
+        for name, response in (("declared", declared), ("streamed", streamed)):
+            with (
+                self.subTest(overflow=name),
+                patch.object(email_images, "MAX_IMAGE_BYTES", len(_PNG) - 1),
+            ):
+                batch = await email_images.async_download_event_images(
+                    _Session({url: response}),  # type: ignore[arg-type]
+                    [_event("Big flyer", url)],
+                )
+                self.assertEqual(batch.failure_count, 1)
+                self.assertIn("per-file size limit", batch.failure_examples[0])
+                self.assertEqual(batch.fallback_urls, ())
+                self.assertEqual(batch.images, ())
 
     async def test_rejects_non_publisher_image_urls_before_request(self) -> None:
         session = _Session({})
