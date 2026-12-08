@@ -207,7 +207,3 @@ class HomeAssistantMetadataTests(unittest.TestCase):
     def test_translations_hold_no_unresolved_key_references(self) -> None:
         text = (INTEGRATION / "translations/en.json").read_text(encoding="utf-8")
         self.assertNotIn("[%key:", text)
-
-
-if __name__ == "__main__":
-    unittest.main()

@@ -134,23 +134,10 @@ def _image_dimensions(content: bytes, extension: str) -> tuple[int, int] | None:
             segment_length = int.from_bytes(content[offset : offset + 2], "big")
             if segment_length < 2 or offset + segment_length > len(content):
                 break
+            # SOF markers: 0xC0-0xCF except DHT (C4), JPG (C8) and DAC (CC).
             if (
-                marker
-                in {
-                    0xC0,
-                    0xC1,
-                    0xC2,
-                    0xC3,
-                    0xC5,
-                    0xC6,
-                    0xC7,
-                    0xC9,
-                    0xCA,
-                    0xCB,
-                    0xCD,
-                    0xCE,
-                    0xCF,
-                }
+                0xC0 <= marker <= 0xCF
+                and marker not in {0xC4, 0xC8, 0xCC}
                 and segment_length >= 7
             ):
                 return _valid_dimensions(

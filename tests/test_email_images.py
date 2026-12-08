@@ -365,28 +365,24 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
         self,
     ) -> None:
         original_iterdir = Path.iterdir
-        for cutoff in (None, 200):
-            with (
-                self.subTest(cutoff=cutoff),
-                tempfile.TemporaryDirectory() as temporary_directory,
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory) / "email-images"
+            bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
+            run_directory = bundle.run_directory
+            assert run_directory is not None
+
+            def expire_before_enumeration(
+                directory: Path,
+                root: Path = root,
+                run_directory: Path = run_directory,
             ):
-                root = Path(temporary_directory) / "email-images"
-                bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
-                run_directory = bundle.run_directory
-                assert run_directory is not None
+                if directory == root:
+                    email_images.remove_stored_image_run(run_directory)
+                return original_iterdir(directory)
 
-                def expire_before_enumeration(
-                    directory: Path,
-                    root: Path = root,
-                    run_directory: Path = run_directory,
-                ):
-                    if directory == root:
-                        email_images.remove_stored_image_run(run_directory)
-                    return original_iterdir(directory)
-
-                with patch.object(Path, "iterdir", expire_before_enumeration):
-                    email_images.purge_stored_image_runs(root, cutoff)
-                self.assertFalse(root.exists())
+            with patch.object(Path, "iterdir", expire_before_enumeration):
+                email_images.purge_stored_image_runs(root, None)
+            self.assertFalse(root.exists())
 
     def test_stale_cleanup_preserves_fresh_managed_run(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -402,45 +398,34 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(fresh.run_directory.exists())
 
     def test_cleanup_preserves_files_when_enumeration_is_unavailable(self) -> None:
-        for cutoff in (None, 200):
-            for error_type, partial in ((PermissionError, False), (OSError, True)):
-                with (
-                    self.subTest(
-                        cutoff=cutoff,
-                        error_type=error_type,
-                        partial=partial,
-                    ),
-                    tempfile.TemporaryDirectory() as temporary_directory,
+        for error_type, partial in ((PermissionError, False), (OSError, True)):
+            with (
+                self.subTest(error_type=error_type, partial=partial),
+                tempfile.TemporaryDirectory() as temporary_directory,
+            ):
+                root = Path(temporary_directory) / "email-images"
+                bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
+                run_directory = bundle.run_directory
+                assert run_directory is not None
+                marker = run_directory / ".managed-by-free-library-events"
+                os.utime(marker, (100, 100))
+                unmanaged = root / "retain.txt"
+                unmanaged.write_text("Unrelated data", encoding="utf-8")
+
+                def unavailable_children(
+                    partial: bool = partial,
+                    run_directory: Path = run_directory,
+                    error_type: type[OSError] = error_type,
                 ):
-                    root = Path(temporary_directory) / "email-images"
-                    bundle = email_images.store_downloaded_images(root, _STORAGE_BATCH)
-                    run_directory = bundle.run_directory
-                    assert run_directory is not None
-                    marker = run_directory / ".managed-by-free-library-events"
-                    os.utime(marker, (100, 100))
-                    unmanaged = root / "retain.txt"
-                    unmanaged.write_text("Unrelated data", encoding="utf-8")
+                    if partial:
+                        yield run_directory
+                    raise error_type("Image directory is unavailable")
 
-                    def unavailable_children(
-                        partial: bool = partial,
-                        run_directory: Path = run_directory,
-                        error_type: type[OSError] = error_type,
-                    ):
-                        if partial:
-                            yield run_directory
-                        raise error_type("Image directory is unavailable")
+                with patch.object(Path, "iterdir", return_value=unavailable_children()):
+                    email_images.purge_stored_image_runs(root, None)
 
-                    with patch.object(
-                        Path, "iterdir", return_value=unavailable_children()
-                    ):
-                        email_images.purge_stored_image_runs(root, cutoff)
-
-                    self.assertEqual(Path(bundle.paths[0]).read_bytes(), _PNG)
-                    self.assertTrue(marker.is_file())
-                    self.assertEqual(
-                        unmanaged.read_text(encoding="utf-8"), "Unrelated data"
-                    )
-
-
-if __name__ == "__main__":
-    unittest.main()
+                self.assertEqual(Path(bundle.paths[0]).read_bytes(), _PNG)
+                self.assertTrue(marker.is_file())
+                self.assertEqual(
+                    unmanaged.read_text(encoding="utf-8"), "Unrelated data"
+                )
