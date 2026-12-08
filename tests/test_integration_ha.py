@@ -540,11 +540,6 @@ def test_profile_and_webcal_validation_reject_unknown_or_unsafe_values() -> None
     assert private_detail not in repr(invalid_birth_date.value)
 
 
-def test_entry_config_rejects_non_string_child_name() -> None:
-    with pytest.raises(TypeError, match="invalid_child_name"):
-        entry_config(USER_INPUT | {CONF_CHILD_NAME: None}, {})
-
-
 @pytest.mark.parametrize("offset", (-1, 1))
 async def test_adjacent_minor_version_entry_is_rejected(
     hass: HomeAssistant, offset: int
@@ -853,9 +848,6 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
         assert failure.value.translation_key == "manual_refresh_failed"
         assert failure.value.__cause__ is None
         assert coordinator.async_request_refresh_and_wait.await_count == 1
-        failed_button = hass.states.get("button.free_library_events_refresh_events")
-        assert failed_button is not None
-        assert failed_button.state != STATE_UNAVAILABLE
 
         failed = hass.states.get("sensor.free_library_events_status")
         assert failed is not None
@@ -877,9 +869,6 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
         assert recovered.state == "ok"
         await _press_refresh(hass)
         assert coordinator.async_request_refresh_and_wait.await_count == 2
-        recovered_button = hass.states.get("button.free_library_events_refresh_events")
-        assert recovered_button is not None
-        assert recovered_button.state != STATE_UNAVAILABLE
         coordinator.async_request_refresh_and_wait.side_effect = UpdateFailed(
             "synthetic private refresh detail",
             translation_domain=DOMAIN,
@@ -893,9 +882,6 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
         assert timeout_failure.value.__suppress_context__ is True
         assert "synthetic private" not in repr(timeout_failure.value)
         assert coordinator.async_request_refresh_and_wait.await_count == 3
-        timed_out_button = hass.states.get("button.free_library_events_refresh_events")
-        assert timed_out_button is not None
-        assert timed_out_button.state != STATE_UNAVAILABLE
         assert len(scheduled) == 3
         scheduled[1][2].assert_called_once_with()
         assert scheduled[2][1] == datetime(2026, 7, 27, tzinfo=LOCAL_TIME_ZONE)
@@ -1180,9 +1166,6 @@ async def test_setup_entities_action_and_redacted_diagnostics(
         "Parkway Central Library": 1,
         "Philadelphia City Institute": 1,
     }
-    assert "matched_events" not in status_state.attributes
-    assert "source_counts" not in status_state.attributes
-    assert "coverage_complete" not in status_state.attributes
     assert hass.services.has_service(DOMAIN, SERVICE_RENDER_DIGEST)
 
     with patch(

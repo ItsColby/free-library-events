@@ -120,9 +120,6 @@
     }
   },
   "exceptions": {
-    "library_data_unavailable": {
-      "message": "No fetched event data is available to render. Use Refresh events and inspect the Status sensor, then retry after a successful fetch."
-    },
     "library_refresh_failed": {
       "message": "The requested refresh failed and the digest was not rendered. Inspect the Status sensor for the latest attempt and retry after the feed issue is resolved."
     },
