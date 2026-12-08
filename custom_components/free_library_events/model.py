@@ -68,20 +68,18 @@ class Branch:
     def rss_url(self) -> str:
         return f"{PUBLISHER_ORIGIN}/rss/eventsrss.cfm?location={self.code}"
 
-    def rss_url_for_age(self, age_category: str) -> str:
-        """Return the official custom feed for this branch and age category."""
+    def rss_url_for_age(self, age_category: str, event_type: str | None = None) -> str:
+        """Return the official custom feed for this branch and age category.
+
+        An event type narrows the feed to one publisher event type.
+        """
 
         if age_category not in AGE_CATEGORY_ORDER:
             raise ValueError(f"Unsupported official age category: {age_category}")
-        return f"{self.rss_url}&{urllib.parse.urlencode({'age': age_category})}"
-
-    def rss_url_for_age_and_type(self, age_category: str, event_type: str) -> str:
-        """Return an official age feed narrowed by one publisher event type."""
-
-        return (
-            f"{self.rss_url_for_age(age_category)}&"
-            f"{urllib.parse.urlencode({'type': event_type})}"
-        )
+        query = {"age": age_category}
+        if event_type:
+            query["type"] = event_type
+        return f"{self.rss_url}&{urllib.parse.urlencode(query)}"
 
     @property
     def calendar_url(self) -> str:
@@ -501,8 +499,6 @@ def source_age_categories_for_window(
     household-specific literals.
     """
 
-    if end_date < start_date:
-        raise ValueError("Source age-category window end cannot precede its start")
     categories = set(age_categories_for_window(birth_date, start_date, end_date))
     if not categories:
         return ()
@@ -842,7 +838,7 @@ def parse_feed(
             trailer,
             link or branch.calendar_url,
         )
-        title = clean_title(item.findtext("title") or "Library event", branch)
+        title = clean_title(item.findtext("title") or "", branch)
         if (
             len(title) > MAX_EVENT_TITLE_LENGTH
             or len(description) > MAX_EVENT_DESCRIPTION_LENGTH
@@ -968,26 +964,7 @@ def event_merge_priority(event: Event) -> tuple[bool, int, int, int, int, str]:
     """
 
     stable_fields = repr(
-        (
-            event.title,
-            event.description,
-            event.link,
-            event.image_url,
-            event.branch,
-            tuple(sorted(event.age_categories)),
-            event.end_at,
-            tuple(
-                (link.label, link.url, link.occurrence)
-                for link in event.description_links
-            ),
-            event.description_html,
-            event.venue,
-            event.room,
-            event.modality,
-            event.image_layout,
-            event.description_truncated,
-            event.weather_location_conditional,
-        )
+        replace(event, age_categories=tuple(sorted(event.age_categories)))
     )
     return (
         event_is_active(event),
