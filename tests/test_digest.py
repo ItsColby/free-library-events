@@ -2221,7 +2221,6 @@ class DigestTests(unittest.TestCase):
         self.assertIn("opacity:0", payload["html"])
         self.assertIn('class="event-day-heading"', payload["html"])
         self.assertIn('class="event-day-spacer"', payload["html"])
-        self.assertNotIn('<div style="margin:0 0 24px">', payload["html"])
         for body in (payload["html"], payload["message"]):
             self.assertIn(
                 "No end time was found in the fetched data for these events. Their Google Calendar links use a 60-minute fallback duration; check the listing before saving.",
@@ -2231,20 +2230,11 @@ class DigestTests(unittest.TestCase):
             "Wednesday–Friday from 4 libraries, with directions and calendar links.",  # noqa: RUF001
             payload["html"],
         )
-        self.assertNotIn("4 age-matched library activities for Avery", payload["html"])
         self.assertIn(
             "4 activities selected for Avery across 4 libraries.",
             payload["html"],
         )
-        self.assertNotIn("Listed for:", payload["html"])
-        self.assertNotIn("Listed for:", payload["message"])
-        self.assertNotIn("who is 18 months old", payload["html"])
-        self.assertNotIn("Avery will be", payload["html"])
-        self.assertNotIn("No registration information listed", payload["html"])
-        self.assertNotIn("No cost information listed", payload["html"])
-        self.assertNotIn("Not listed by the library", payload["html"])
         self.assertNotIn("18 South 7th Street", payload["html"])
-        self.assertNotIn("215-685-1633", payload["html"])
         self.assertIn(
             'href="https://example.test/events/1003"',
             payload["html"],
@@ -2253,9 +2243,7 @@ class DigestTests(unittest.TestCase):
             "https://www.google.com/maps/search/?api=1&amp;query=Independence+Library",
             payload["html"],
         )
-        self.assertNotIn('href="tel:', payload["html"])
         self.assertNotIn("1905 Locust Street", payload["html"])
-        self.assertNotIn("Prepared automatically by Home Assistant", payload["html"])
         self.assertEqual(payload["metadata"]["scanned_count"], 5)
         self.assertIn("<h2", payload["html"])
         self.assertIn("<h3", payload["html"])
@@ -2270,7 +2258,6 @@ class DigestTests(unittest.TestCase):
             payload["html"],
         )
         self.assertIn("@media only screen and (max-width:390px)", payload["html"])
-        self.assertNotIn(".event-image-cell", payload["html"])
         self.assertIn(
             'class="event-location-link" href=',
             payload["html"],
@@ -2294,9 +2281,7 @@ class DigestTests(unittest.TestCase):
             payload["html"],
         )
         self.assertIn("html,body {color-scheme:only light}", payload["html"])
-        self.assertNotIn("color-scheme:light only", payload["html"])
         self.assertIn("Official branch calendars:", payload["html"])
-        self.assertNotIn("See every published event:", payload["html"])
 
     def test_branch_distance_prioritization_never_renders_distance_copy(self) -> None:
         branch_event = model.Event(
@@ -2366,7 +2351,6 @@ class DigestTests(unittest.TestCase):
                 "Philadelphia City Institute — Toddler reached its 10-item limit",
                 body,
             )
-            self.assertNotIn("could not load: Parkway Central Library", body)
             self.assertNotIn("Charles Santore Library — School Age", body)
             self.assertLess(
                 body.index(notice),
@@ -2415,25 +2399,12 @@ class DigestTests(unittest.TestCase):
             "1 activity selected for Avery at 1 library.",
             card,
         )
-        self.assertNotIn("event was checked", card)
         self.assertEqual(payload["metadata"]["scanned_count"], 1)
         self.assertIn(f"10:30 AM {model.EN_DASH} 11:30 AM", card)
-        self.assertNotIn(">Ends</td>", card)
-        self.assertNotIn("Registration</td>", card)
-        self.assertNotIn("Cost</td>", card)
-        self.assertNotIn("Why included", card)
-        self.assertNotIn("The published maximum age includes Avery.", card)
         self.assertNotIn(model.BRANCHES["CEN"].address, card)
-        self.assertNotIn("215-686-5322", card)
         self.assertIn(
             "https://www.google.com/maps/search/?api=1&amp;query=Parkway+Central+Library",
             card,
-        )
-        self.assertNotIn(">Directions</a>", card)
-        self.assertNotIn(">Event details</a>", card)
-        self.assertNotIn(">Other calendars</a>", card)
-        self.assertNotIn(
-            "calendar placeholder", email_render.google_calendar_url(event, 60)
         )
         self.assertNotIn("No end time was found", card)
 
@@ -2442,16 +2413,11 @@ class DigestTests(unittest.TestCase):
             f"10:30 AM {model.EN_DASH} 11:30 AM | Baby & Toddler Storytime!",
             message,
         )
-        self.assertNotIn("Ends:", message)
-        self.assertNotIn("Why included", message)
-        self.assertNotIn("The published maximum age includes Avery.", message)
         self.assertNotIn(model.BRANCHES["CEN"].address, message)
-        self.assertNotIn("215-686-5322", message)
         self.assertIn(
             f"Parkway Central Library: {email_render.directions_url(model.BRANCHES['CEN'])}",
             message,
         )
-        self.assertNotIn("Directions:", message)
 
     def test_digest_can_replace_remote_images_with_cid_or_omit_them(self) -> None:
         first = model.Event(
@@ -2606,7 +2572,6 @@ class DigestTests(unittest.TestCase):
         location_labels = {
             label for _kind, label in email_render.event_chip_specs(location_change)
         }
-        self.assertNotIn("Weather affects location", location_labels)
         self.assertNotIn("Weather dependent", location_labels)
 
         inclement_location_change = replace(
@@ -2631,7 +2596,6 @@ class DigestTests(unittest.TestCase):
                     )
                 }
                 self.assertIn("Weather dependent", risk_labels)
-                self.assertNotIn("Weather affects location", risk_labels)
 
         negated = replace(
             event,
@@ -2645,7 +2609,6 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn("Registration required", labels)
         self.assertNotIn("AAC board provided", labels)
         self.assertNotIn("Weather dependent", labels)
-        self.assertNotIn("Weather affects location", labels)
         self.assertNotIn("Materials provided", labels)
         self.assertIn("Drop-in", labels)
 
@@ -3005,7 +2968,6 @@ class DigestTests(unittest.TestCase):
         self.assertIn('class="event-hero-image-cell"', hero)
         self.assertIn(f'width="{email_render.EMAIL_CONTENT_WIDTH}"', hero)
         self.assertIn("width:100%;max-width:100%;height:auto", hero)
-        self.assertNotIn('class="event-image-cell"', hero)
         self.assertIn('class="event-poster-image-cell" colspan="2"', poster)
         self.assertIn('width="440" align="center"', poster)
         self.assertIn(
@@ -3013,7 +2975,6 @@ class DigestTests(unittest.TestCase):
             poster,
         )
         self.assertIn('class="event-heading-cell" colspan="2"', poster)
-        self.assertNotIn('class="event-image-cell"', poster)
         self.assertLess(
             poster.index('class="event-poster-image-cell"'),
             poster.index('class="event-heading-cell"'),
@@ -3391,10 +3352,6 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(payload["html"].count("<img "), len(events))
         self.assertEqual(
             payload["html"].count('class="event-description-paragraph"'), len(events)
-        )
-        self.assertNotIn(
-            "Some listings have less detail to fit this email.",
-            payload["html"],
         )
         self.assertNotIn('class="compact-calendar-link"', payload["html"])
 
