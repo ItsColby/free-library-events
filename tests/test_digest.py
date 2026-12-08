@@ -191,7 +191,7 @@ class DigestTests(unittest.TestCase):
         self.assertIn("age=Baby", url)
         self.assertNotIn("ages=", url)
 
-        expanded_url = model.BRANCHES["CEN"].rss_url_for_age_and_type(
+        expanded_url = model.BRANCHES["CEN"].rss_url_for_age(
             "Young Adult", "Family Programs"
         )
         self.assertIn("location=CEN", expanded_url)

@@ -293,11 +293,7 @@ class LibraryClient:
     ) -> BranchFeed:
         """Fetch and parse one official RSS query."""
 
-        url = (
-            branch.rss_url_for_age_and_type(age_category, event_type)
-            if event_type
-            else branch.rss_url_for_age(age_category)
-        )
+        url = branch.rss_url_for_age(age_category, event_type)
         try:
             async with self._request_semaphore:
                 payload = await self._async_get(url)
