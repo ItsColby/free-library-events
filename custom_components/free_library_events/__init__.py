@@ -122,11 +122,7 @@ def _smtp_attachments(
                         "media-source://media_source/"
                         f"{source_directory_id}/{relative_path.as_posix()}"
                     ),
-                    "media_content_type": (
-                        _SMTP_IMAGE_CONTENT_TYPES.get(
-                            path.suffix.lower(), "application/octet-stream"
-                        )
-                    ),
+                    "media_content_type": (_SMTP_IMAGE_CONTENT_TYPES[path.suffix]),
                 },
                 "filename": path.name,
                 "content_id": path.name,
@@ -253,11 +249,6 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
                 translation_key="settings_changed_during_render",
             )
     data = coordinator.data
-    if data is None:
-        raise HomeAssistantError(
-            translation_domain=DOMAIN,
-            translation_key="library_data_unavailable",
-        )
 
     reference_date = dt_util.now().date()
     branches = selected_branches(config)
@@ -277,18 +268,15 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     )
     source_warnings.extend(supplemental_failures)
     distance_by_branch_code: dict[str, float] = {}
-    home_latitude = hass.config.latitude
-    home_longitude = hass.config.longitude
-    if home_latitude is not None and home_longitude is not None:
-        for branch in branches:
-            branch_distance = distance(
-                home_latitude,
-                home_longitude,
-                branch.latitude,
-                branch.longitude,
-            )
-            if branch_distance is not None:
-                distance_by_branch_code[branch.code] = branch_distance
+    for branch in branches:
+        branch_distance = distance(
+            hass.config.latitude,
+            hass.config.longitude,
+            branch.latitude,
+            branch.longitude,
+        )
+        if branch_distance is not None:
+            distance_by_branch_code[branch.code] = branch_distance
     image_url_overrides: dict[str, str] | None = None
     image_layout_overrides: dict[str, Literal["side", "hero"]] | None = None
     embed_images = call.data[ATTR_EMBED_IMAGES]

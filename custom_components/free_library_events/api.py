@@ -99,10 +99,7 @@ def source_error_category(error: object) -> str:
 def source_error_description(category: str) -> str:
     """Return a bounded public-safe description for a source error category."""
 
-    return SOURCE_ERROR_DESCRIPTIONS.get(
-        category,
-        SOURCE_ERROR_DESCRIPTIONS[SOURCE_ERROR_UNEXPECTED],
-    )
+    return SOURCE_ERROR_DESCRIPTIONS[category]
 
 
 def _is_retryable_request_error(error: BaseException) -> bool:
@@ -112,7 +109,7 @@ def _is_retryable_request_error(error: BaseException) -> bool:
         return False
     if isinstance(error, TimeoutError | aiohttp.ClientConnectionError):
         return True
-    return bool(
+    return (
         isinstance(error, aiohttp.ClientResponseError)
         and error.status in TRANSIENT_HTTP_STATUSES
     )
