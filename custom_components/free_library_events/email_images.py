@@ -21,6 +21,10 @@ from PIL import Image
 
 from .model import Event, clean_image_url
 
+# Import every format plugin now, in the executor that imports this module,
+# so the first image read on the event loop imports none.
+Image.init()
+
 EMAIL_IMAGE_DIRECTORY = ".free_library_events_email"
 IMAGE_CACHE_TTL_SECONDS = 60 * 60
 MAX_EMBEDDED_IMAGES = 12
