@@ -315,7 +315,6 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
         for term in (
             "kid",
             "child",
-            "children",
             "family",
             "storytime",
             "craft",
@@ -329,7 +328,4 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
 
 
 def include_fit(fit: FitRank, filter_mode: str) -> bool:
-    try:
-        return fit in FILTER_MODE_FITS[filter_mode]
-    except KeyError:
-        raise ValueError(f"Unsupported filter mode: {filter_mode}") from None
+    return fit in FILTER_MODE_FITS[filter_mode]

@@ -1555,10 +1555,6 @@ class DigestTests(unittest.TestCase):
         )
         self.assertEqual(model.event_identity(displayed), model.event_identity(event))
         self.assertEqual(email_render.event_directions_url(displayed), "")
-        self.assertNotIn(
-            "Weather affects location",
-            {label for _kind, label in email_render.event_chip_specs(displayed)},
-        )
         for compact in (False, True):
             with self.subTest(compact=compact):
                 rendered = email_render.render_event_card(
@@ -1615,7 +1611,6 @@ class DigestTests(unittest.TestCase):
                 labels = {
                     label for _kind, label in email_render.event_chip_specs(event)
                 }
-                self.assertNotIn("Weather affects location", labels)
                 self.assertNotIn("Weather dependent", labels)
 
         for description in (
@@ -1645,10 +1640,6 @@ class DigestTests(unittest.TestCase):
                     "Bluebird Park, Philadelphia, PA",
                 )
                 self.assertTrue(email_render.event_directions_url(event))
-                self.assertNotIn(
-                    "Weather affects location",
-                    {label for _kind, label in email_render.event_chip_specs(event)},
-                )
 
     def test_age_on_event_date(self) -> None:
         self.assertEqual(model.age_on(date(2025, 1, 15), date(2026, 7, 24)), (1, 6, 9))

@@ -6,7 +6,6 @@ __pycache__/
 .ruff_cache/
 .local/
 .venv/
-venv/
 .env
 .env.*
 *.pem

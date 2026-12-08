@@ -19,7 +19,6 @@
       "status": {
         "default": "mdi:book-check-outline",
         "state": {
-          "ok": "mdi:book-check-outline",
           "limited": "mdi:book-clock-outline",
           "partial": "mdi:book-alert-outline",
           "error": "mdi:book-remove-outline"

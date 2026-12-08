@@ -139,8 +139,6 @@ class FreeLibraryEventsCalendarFeedView(HomeAssistantView):
 def _as_utc_second(value: datetime) -> datetime:
     """Normalize a timestamp to UTC with the HTTP and iCalendar second precision."""
 
-    if value.tzinfo is None:
-        value = value.replace(tzinfo=UTC)
     return value.astimezone(UTC).replace(microsecond=0)
 
 
