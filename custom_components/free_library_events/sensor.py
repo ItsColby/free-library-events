@@ -203,9 +203,7 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
         config = entry_config(entry.data, entry.options)
         self._birth_date = date.fromisoformat(config[CONF_BIRTH_DATE])
         self._filter_mode = str(config[CONF_FILTER_MODE])
-        self._time_zone_name = coordinator.hass.config.time_zone
-        self._time_zone = dt_util.get_default_time_zone()
-        evaluation_time = dt_util.now(self._time_zone)
+        evaluation_time = self._sync_time_zone(coordinator.hass)
         self._projection = _build_status_projection(
             coordinator.data,
             coordinator.last_attempt,
@@ -215,6 +213,13 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
             evaluation_time,
         )
         self._cancel_projection_deadline: Callable[[], None] | None = None
+
+    def _sync_time_zone(self, hass: HomeAssistant) -> datetime:
+        """Adopt Home Assistant's current time zone and return the local now."""
+
+        self._time_zone_name = hass.config.time_zone
+        self._time_zone = dt_util.get_default_time_zone()
+        return dt_util.now(self._time_zone)
 
     @property
     def available(self) -> bool:
@@ -243,9 +248,7 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
                 self._handle_core_config_update,
             )
         )
-        self._time_zone_name = self.hass.config.time_zone
-        self._time_zone = dt_util.get_default_time_zone()
-        evaluation_time = dt_util.now(self._time_zone)
+        evaluation_time = self._sync_time_zone(self.hass)
         self._update_projection(evaluation_time)
         self._schedule_projection_deadline(evaluation_time)
 
@@ -268,10 +271,7 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
 
         if self._time_zone_name == self.hass.config.time_zone:
             return
-        self._time_zone_name = self.hass.config.time_zone
-        self._time_zone = dt_util.get_default_time_zone()
-        evaluation_time = dt_util.now(self._time_zone)
-        self._refresh_projection(evaluation_time)
+        self._refresh_projection(self._sync_time_zone(self.hass))
 
     @callback
     def _handle_projection_deadline(self, now: datetime) -> None:

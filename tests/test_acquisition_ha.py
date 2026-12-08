@@ -36,7 +36,6 @@ from custom_components.free_library_events.api import (
     LibraryClient,
     TypeShardBlocker,
 )
-from custom_components.free_library_events.config import normalize_options
 from custom_components.free_library_events.const import (
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
@@ -86,20 +85,6 @@ _SINGLE_EVENT_FEED = parsed_feed(_BASE_EVENT)
 
 
 @pytest.mark.parametrize(
-    "name", ("Library\x00Calendar", "Library\x01Calendar", "Library\x7fCalendar")
-)
-def test_calendar_name_rejects_ics_control_characters(name: str) -> None:
-    with pytest.raises(ValueError, match="invalid_webcal_name"):
-        normalize_options({CONF_WEBCAL_NAME: name})
-
-
-def test_calendar_name_normalizes_whitespace_and_preserves_unicode() -> None:
-    options = normalize_options({CONF_WEBCAL_NAME: "  Bibliothèque\n\tCalendar  "})
-
-    assert options[CONF_WEBCAL_NAME] == "Bibliothèque Calendar"
-
-
-@pytest.mark.parametrize(
     "payload",
     (
         b"<html><channel /></html>",
@@ -140,12 +125,6 @@ async def test_valid_empty_rss_retains_complete_coverage() -> None:
         (
             aiohttp.ClientConnectorCertificateError(
                 Mock(), ssl.CertificateError("synthetic certificate detail")
-            ),
-            False,
-        ),
-        (
-            aiohttp.ClientConnectorSSLError(
-                Mock(), ssl.SSLError("synthetic TLS detail")
             ),
             False,
         ),

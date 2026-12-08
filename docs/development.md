@@ -44,8 +44,6 @@ python -m mypy
 python -m pytest tests
 ```
 
-While iterating, run affected success and failure cases and verify changed documentation claims, links, and examples.
-
 ## Prepare a release
 
 Publish immutable [GitHub Releases](https://github.com/ItsColby/free-library-events/releases) with tags matching the manifest version. For every release, compare the RSS builder's age and type options with the local taxonomy, using a browser if the builder challenges access.

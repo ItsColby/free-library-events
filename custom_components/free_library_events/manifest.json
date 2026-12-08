@@ -9,7 +9,6 @@
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/ItsColby/free-library-events/issues",
-  "requirements": [],
   "single_config_entry": true,
   "version": "2026.12.1"
 }

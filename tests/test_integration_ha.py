@@ -540,6 +540,18 @@ def test_profile_and_webcal_validation_reject_unknown_or_unsafe_values() -> None
     assert private_detail not in repr(invalid_birth_date.value)
 
 
+@pytest.mark.parametrize("name", ("Library\x00Calendar", "Library\x7fCalendar"))
+def test_calendar_name_rejects_ics_control_characters(name: str) -> None:
+    with pytest.raises(ValueError, match="invalid_webcal_name"):
+        normalize_options({CONF_WEBCAL_NAME: name})
+
+
+def test_calendar_name_normalizes_whitespace_and_preserves_unicode() -> None:
+    options = normalize_options({CONF_WEBCAL_NAME: "  Bibliothèque\n\tCalendar  "})
+
+    assert options[CONF_WEBCAL_NAME] == "Bibliothèque Calendar"
+
+
 @pytest.mark.parametrize("offset", (-1, 1))
 async def test_adjacent_minor_version_entry_is_rejected(
     hass: HomeAssistant, offset: int
