@@ -11,11 +11,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.mime.image import MIMEImage
+from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
 from uuid import uuid4
 
 import aiohttp
+from PIL import Image
 
 from .model import Event, clean_image_url
 
@@ -89,63 +91,15 @@ def _image_extension(content: bytes) -> str:
     return SUBTYPE_EXTENSIONS.get(subtype, "")
 
 
-def _valid_dimensions(width: int, height: int) -> tuple[int, int] | None:
+def _image_dimensions(content: bytes) -> tuple[int, int] | None:
+    """Read image dimensions from the header without decoding pixels."""
+
+    try:
+        with Image.open(BytesIO(content)) as image:
+            width, height = image.size
+    except OSError, ValueError, Image.DecompressionBombError:
+        return None
     return (width, height) if 0 < width <= 100_000 and 0 < height <= 100_000 else None
-
-
-def _image_dimensions(content: bytes, extension: str) -> tuple[int, int] | None:  # noqa: C901
-    """Read common image dimensions without decoding untrusted image pixels."""
-
-    if extension == ".png" and len(content) >= 24 and content.startswith(b"\x89PNG"):
-        return _valid_dimensions(
-            int.from_bytes(content[16:20], "big"),
-            int.from_bytes(content[20:24], "big"),
-        )
-    if extension == ".gif" and len(content) >= 10:
-        return _valid_dimensions(
-            int.from_bytes(content[6:8], "little"),
-            int.from_bytes(content[8:10], "little"),
-        )
-    if extension == ".webp" and len(content) >= 25:
-        if content[12:16] == b"VP8X" and len(content) >= 30:
-            return _valid_dimensions(
-                1 + int.from_bytes(content[24:27], "little"),
-                1 + int.from_bytes(content[27:30], "little"),
-            )
-        if content[12:16] == b"VP8L" and content[20] == 0x2F:
-            bits = int.from_bytes(content[21:25], "little")
-            return _valid_dimensions((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1)
-        marker = content.find(b"\x9d\x01\x2a")
-        if marker >= 0 and len(content) >= marker + 7:
-            return _valid_dimensions(
-                int.from_bytes(content[marker + 3 : marker + 5], "little") & 0x3FFF,
-                int.from_bytes(content[marker + 5 : marker + 7], "little") & 0x3FFF,
-            )
-    if extension == ".jpg" and content.startswith(b"\xff\xd8"):
-        offset = 2
-        while offset + 9 <= len(content):
-            if content[offset] != 0xFF:
-                offset += 1
-                continue
-            marker = content[offset + 1]
-            offset += 2
-            if marker in {0xD8, 0xD9}:
-                continue
-            segment_length = int.from_bytes(content[offset : offset + 2], "big")
-            if segment_length < 2 or offset + segment_length > len(content):
-                break
-            # SOF markers: 0xC0-0xCF except DHT (C4), JPG (C8) and DAC (CC).
-            if (
-                0xC0 <= marker <= 0xCF
-                and marker not in {0xC4, 0xC8, 0xCC}
-                and segment_length >= 7
-            ):
-                return _valid_dimensions(
-                    int.from_bytes(content[offset + 5 : offset + 7], "big"),
-                    int.from_bytes(content[offset + 3 : offset + 5], "big"),
-                )
-            offset += segment_length
-    return None
 
 
 def _image_layout(image: DownloadedImage) -> str:
@@ -266,7 +220,7 @@ async def async_download_event_images(
             fallback_urls.append(source_url)
             continue
         total_bytes += len(content)
-        dimensions = _image_dimensions(content, extension)
+        dimensions = _image_dimensions(content)
         images.append(
             DownloadedImage(
                 source_url,

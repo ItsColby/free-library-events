@@ -8,12 +8,22 @@ import os
 import tempfile
 import unittest
 from datetime import date, time
+from io import BytesIO
 from pathlib import Path
 from typing import Self
 from unittest.mock import AsyncMock, patch
 
+from PIL import Image
+
 from custom_components.free_library_events import email_images
 from custom_components.free_library_events.model import BRANCHES, Event
+
+
+def _image_bytes(image_format: str, width: int, height: int) -> bytes:
+    output = BytesIO()
+    Image.new("L", (width, height)).save(output, image_format)
+    return output.getvalue()
+
 
 _PNG = b"\x89PNG\r\n\x1a\n" + (b"test" * 8)
 _STORAGE_BATCH = email_images.ImageDownloadBatch(
@@ -209,13 +219,7 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         first_url = "https://libwww.freelibrary.org/images/start.png"
         final_url = "https://libwww.freelibrary.org/images/final.png"
-        landscape_png = (
-            b"\x89PNG\r\n\x1a\n"
-            + b"\x00\x00\x00\rIHDR"
-            + (1200).to_bytes(4, "big")
-            + (600).to_bytes(4, "big")
-            + b"rest"
-        )
+        landscape_png = _image_bytes("PNG", 1200, 600)
         session = _Session(
             {
                 first_url: _Response(b"", 302, {"Location": "/images/final.png"}),
@@ -273,18 +277,20 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
                     ("Unsafe redirect: unsafe or excessive image redirect",),
                 )
 
-    def test_reads_jpeg_dimensions(self) -> None:
-        jpeg = (
-            b"\xff\xd8\xff\xc0\x00\x11\x08"
-            + (600).to_bytes(2, "big")
-            + (1200).to_bytes(2, "big")
-            + b"\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00"
-            + b"\xff\xd9"
-        )
-
-        dimensions = email_images._image_dimensions(jpeg, ".jpg")
-
-        self.assertEqual(dimensions, (1200, 600))
+    def test_reads_dimensions_by_content_and_rejects_unreadable_or_oversized(
+        self,
+    ) -> None:
+        for name, content, expected in (
+            ("png", _image_bytes("PNG", 7, 2), (7, 2)),
+            ("gif", _image_bytes("GIF", 7, 2), (7, 2)),
+            ("jpeg", _image_bytes("JPEG", 7, 2), (7, 2)),
+            ("webp", _image_bytes("WEBP", 7, 2), (7, 2)),
+            ("oversized", _image_bytes("PNG", 100_001, 1), None),
+            ("truncated", _image_bytes("PNG", 7, 2)[:12], None),
+            ("not an image", _PNG, None),
+        ):
+            with self.subTest(name):
+                self.assertEqual(email_images._image_dimensions(content), expected)
 
     async def test_remote_fallback_is_reason_aware(self) -> None:
         unavailable_url = "https://libwww.freelibrary.org/images/unavailable.png"
@@ -329,22 +335,6 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
 
             self.assertFalse(bundle.run_directory.exists())
             self.assertTrue(unmanaged.is_dir())
-
-    def test_short_lossless_webp_header_preserves_dimensions(self) -> None:
-        width, height = 7, 2
-        bits = (width - 1) | ((height - 1) << 14)
-        content = (
-            b"RIFF"
-            + (18).to_bytes(4, "little")
-            + b"WEBPVP8L"
-            + (5).to_bytes(4, "little")
-            + b"\x2f"
-            + bits.to_bytes(4, "little")
-            + b"\x00"
-        )
-        self.assertEqual(email_images._image_dimensions(content, ".webp"), (7, 2))
-        invalid = content[:20] + b"\x00" + content[21:]
-        self.assertIsNone(email_images._image_dimensions(invalid, ".webp"))
 
     def test_storage_collision_preserves_the_existing_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary_directory:
