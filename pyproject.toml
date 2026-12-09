@@ -3,9 +3,6 @@ name = "free-library-events"
 version = "0.0.0"
 requires-python = ">=3.14.2"
 
-[tool.ruff]
-line-length = 88
-
 [tool.ruff.lint]
 extend-select = [
   "A001",
@@ -70,10 +67,10 @@ max-complexity = 12
 python_version = "3.14"
 strict = true
 files = ["custom_components/free_library_events"]
-warn_unused_configs = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 # Let Home Assistant install its httpx alias before respx is imported.
 addopts = "-p no:respx"
 
