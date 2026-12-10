@@ -19,6 +19,7 @@ from .model import (
     event_calendar_span,
     event_identity,
     format_age,
+    format_calendar_timestamp,
     format_event_time,
     has_positive_claim,
 )
@@ -200,7 +201,7 @@ def google_calendar_url(
     parameters = {
         "action": "TEMPLATE",
         "text": bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH),
-        "dates": f"{start:%Y%m%dT%H%M%SZ}/{end:%Y%m%dT%H%M%SZ}",
+        "dates": f"{format_calendar_timestamp(start)}/{format_calendar_timestamp(end)}",
         "ctz": TIMEZONE,
         "location": event_calendar_location(event),
         "details": "",
@@ -305,11 +306,13 @@ def _description_paragraphs_html(event: Event) -> str:
     if event.description_html:
         return event.description_html
 
-    paragraphs = re.split(r"\n{2,}", _description_html(event).strip())
+    description = _description_html(event).strip()
+    if not description:
+        return ""
+
+    paragraphs = re.split(r"\n{2,}", description)
     rendered: list[str] = []
     for index, paragraph in enumerate(paragraphs):
-        if not paragraph:
-            continue
         margin = "0" if index == len(paragraphs) - 1 else "0 0 12px"
         rendered.append(
             '<p class="event-description-paragraph" '
@@ -320,12 +323,12 @@ def _description_paragraphs_html(event: Event) -> str:
 
 
 def _logistics_chip_specs(
-    event: Event, searchable: str
+    event: Event, searchable: str, *, conditional_location: bool
 ) -> tuple[list[tuple[str, str]], bool]:
     """Return logistics chips and whether the event is a take-home craft."""
 
     logistics_chips: list[tuple[str, str]] = []
-    if not event_location_note(event) and (
+    if not conditional_location and (
         has_positive_claim(r"\b(?:outdoor|outdoors|outside)\b", searchable)
         or (
             event.venue
@@ -400,7 +403,10 @@ def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
             title_pattern, event.title, re.IGNORECASE
         ):
             topic_chips.append(("topic", label))
-    logistics_chips, take_home_craft = _logistics_chip_specs(event, searchable)
+    conditional_location = bool(event_location_note(event))
+    logistics_chips, take_home_craft = _logistics_chip_specs(
+        event, searchable, conditional_location=conditional_location
+    )
     if take_home_craft:
         topic_chips = [chip for chip in topic_chips if chip != ("topic", "Crafts")]
 
@@ -446,7 +452,7 @@ def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
         re.IGNORECASE,
     )
     if not weather_negated and (
-        weather_risk or (weather_conditions and not event_location_note(event))
+        weather_risk or (weather_conditions and not conditional_location)
     ):
         action_chips.append(("action", "Weather dependent"))
     if re.search(r"\bwhile supplies last\b", searchable, re.IGNORECASE):

@@ -218,13 +218,15 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
 
     _pending: tuple[_EntryOwner, dict[str, Any]] | None = None
 
-    def _save_options(self, options: dict[str, Any]) -> ConfigFlowResult:
+    def _save_options(self, normalized_options: dict[str, Any]) -> ConfigFlowResult:
         """Save options, reloading unless only live-read webcal keys changed."""
 
+        entry = self.config_entry
+        options = updated_entry_options(entry.options, normalized_options)
         # Stored options may omit defaults that setup already applied.
         current = {
-            **self.config_entry.options,
-            **entry_options(self.config_entry.data, self.config_entry.options),
+            **entry.options,
+            **entry_options(entry.data, entry.options),
         }
         changed = {
             key
@@ -240,10 +242,9 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         return dict(self.config_entry.data), dict(self.config_entry.options)
 
     def _stage_options(self, normalized_options: dict[str, Any]) -> None:
-        """Retain an accepted owner snapshot and its proposed replacement."""
+        """Retain the entry snapshot and proposed normalized values until confirmation."""
 
-        owner = self._entry_owner()
-        self._pending = (owner, updated_entry_options(owner[1], normalized_options))
+        self._pending = (self._entry_owner(), normalized_options)
 
     def _webcal_placeholders(self, options: dict[str, Any]) -> dict[str, str]:
         """Describe the subscription state from normalized options."""
@@ -290,9 +291,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             except (TypeError, ValueError) as err:
                 errors["base"] = str(err) or "invalid_config"
             else:
-                return self._save_options(
-                    updated_entry_options(self.config_entry.options, options)
-                )
+                return self._save_options(options)
 
         return self.async_show_form(
             step_id="behavior",
@@ -320,9 +319,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
                 errors["base"] = str(err) or "invalid_config"
             else:
                 if not options[CONF_PUBLISH_WEBCAL]:
-                    return self._save_options(
-                        updated_entry_options(self.config_entry.options, options)
-                    )
+                    return self._save_options(options)
                 if CONF_WEBCAL_TOKEN not in options:
                     options[CONF_WEBCAL_TOKEN] = token_urlsafe(32)
                 self._stage_options(options)

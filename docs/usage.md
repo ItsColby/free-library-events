@@ -125,7 +125,7 @@ The integration stores images in `.free_library_events_email` under the authenti
 
 Send immediately after rendering. `metadata.image_expires_at` reports the scheduled one-hour expiry when files were stored. See [image fallback and cleanup](architecture.md#a-digest-is-a-response-with-optional-temporary-files).
 
-At most 12 unique images are embedded, with limits of 3 MiB per image and 15 MiB total. GIF, JPEG, PNG, and WebP are supported. With embedding off, supported images remain remote and the mail client may fetch them.
+Embedding supports GIF, JPEG, PNG, and WebP, with at most 12 unique images, 3 MiB per image, and 15 MiB total. With embedding off, full cards may reference remote publisher images that the mail client can fetch.
 
 ## Interpret the response
 
@@ -141,7 +141,8 @@ The response always contains `subject`, `message` (plain text), `html`, and `met
 | `supplemental_age_failures`, `supplemental_age_limitations` | Failures in additional age feeds, separated from healthy but incomplete feed coverage. |
 | `expanded_capped_sources` | Evidence from attempts to recover events beyond a capped base feed, including remaining failures, blockers, and `coverage_through`, the date the recovered events are proven complete through, which can be earlier than the requested week's end. |
 | `html_bytes`, `full_card_count`, `compact_card_count`, `email_omitted_count`, `truncated_description_count` | Email size and presentation limits. `email_omitted_count` means matched events omitted from the email, unlike age-filter `omitted_count`. |
-| `distance_priority_used`, `full_card_event_ids` | Whether local branch distance affected space allocation, and which occurrences received full cards. |
+| `distance_priority_used` | Whether branch distances were available and at least one match received no full card. |
+| `full_card_event_ids` | Occurrences that received full cards. |
 
 With image embedding requested, metadata also includes `embedded_image_count`, `smtp_attachment_count`, `image_download_count`, `image_download_failure_count`, `image_download_failure_examples`, and `image_expires_at`.
 

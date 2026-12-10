@@ -29,7 +29,7 @@ Base feeds are fetched concurrently through [`LibraryClient`](../custom_componen
 
 The [coordinator](../custom_components/free_library_events/coordinator.py) expands unresolved capped sources through RSS feeds for `OFFICIAL_EVENT_TYPES`, prioritizing the digest week's relevant ages, then nearby age windows. Each source's timeout starts when it acquires a slot. A source or phase timeout reports `expansion_timeout` and discards that source's fetched shards.
 
-Without proof from expansion, a `BranchFeed` can prove coverage only if every published row parsed. Below the modeled cap of 10 items, that is sufficient. A capped feed must also be date-ordered and end **strictly later** than the requested date.
+Without proof from expansion, a `BranchFeed` can prove coverage only if every published row parsed. Below the cap defined by [`BranchFeed.covers_through`](../custom_components/free_library_events/api.py), that is sufficient. A capped feed must also be date-ordered and end **strictly later** than the requested date.
 
 Expansion proves coverage only if all official type requests succeed, every type feed parses completely in date order, and the union of type feeds recovers every base-feed occurrence. If each type feed proves the requested horizon, so does the expansion. Otherwise it proves coverage through the day before the earliest last event date among capped type feeds. This can cover the [status week](usage.md#check-coverage-and-recover) while leaving the following week incomplete. The proof assumes the publisher returns the earliest events first and assigns each event an official type.
 
@@ -67,7 +67,7 @@ Explicit numeric ranges joined directly by `or`, such as “ages 3 to 5 or ages 
 
 ## Projections have different clocks and guarantees
 
-The immutable `LibraryData` snapshot contains merged events, branch counts, source statuses and errors, and `fetched_at`. Its nested mappings are detached and read-only. `RefreshAttempt` separately records the latest completed base-source attempt, including counts, sanitized error categories, and expedited-retry status. Refresh, attempt, image-expiry, and HTTP/calendar modification timestamps use UTC.
+[`LibraryData`](../custom_components/free_library_events/coordinator.py) is the cached data snapshot. [`RefreshAttempt`](../custom_components/free_library_events/coordinator.py) records the latest completed base-source refresh. Both are immutable and their nested mappings are detached and read-only. Refresh, attempt, image-expiry, and HTTP/calendar modification timestamps use UTC.
 
 The status entity keeps an immutable projection for property reads. It rebuilds on coordinator updates, consecutive failed-attempt notifications, local Monday midnight, and a Home Assistant timezone change. It writes state only when the projection changes and removes its scheduled callback when unloaded. Cached re-evaluation avoids source requests and keeps the week current during an outage. The status checks the week in progress rather than the next digest week: a capped feed often cannot prove the following Sunday until late in the week, so judging that week from Tuesday on would report routine publisher lag as a coverage problem.
 

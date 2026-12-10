@@ -452,7 +452,7 @@ def test_feed_above_observed_limit_is_still_eligible_for_expansion() -> None:
     assert type_expansion_source_keys(
         {"CEN:Toddler": feed},
         date(2023, 11, 7),
-        date(2026, 7, 18),
+        date(2026, 7, 20),
         date(2026, 7, 26),
     ) == ("CEN:Toddler",)
 

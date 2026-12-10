@@ -60,7 +60,7 @@ from .email_images import (
     remove_stored_image_run,
     store_downloaded_images,
 )
-from .model import BRANCHES, event_identity, next_week_start
+from .model import BRANCHES, digest_week_bounds, event_identity
 from .webcal import async_register_webcal_view
 
 _LOGGER = logging.getLogger(__name__)
@@ -255,8 +255,7 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     source_counts = {
         BRANCHES[code].name: count for code, count in data.source_counts.items()
     }
-    week_start = next_week_start(reference_date)
-    week_end = week_start + timedelta(days=6)
+    week_start, week_end = digest_week_bounds(reference_date)
     birth_date = date.fromisoformat(config[CONF_BIRTH_DATE])
     relevant_error_keys = source_keys_for_window(
         data.source_errors, birth_date, week_start, week_end

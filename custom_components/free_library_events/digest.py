@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Literal
 
 from .email_render import (
@@ -23,11 +23,11 @@ from .model import (
     Branch,
     Event,
     FitRank,
+    digest_week_bounds,
     event_identity,
     event_is_active,
     event_merge_priority,
     merge_events,
-    next_week_start,
     normalize_child_name,
 )
 
@@ -123,16 +123,27 @@ def _render_budgeted_html(
     source_errors: Sequence[str],
     source_warnings: Sequence[str],
     distance_by_branch_code: Mapping[str, float],
-    initially_omitted_count: int,
+    image_url_overrides: Mapping[str, str] | None = None,
+    image_layout_overrides: Mapping[str, Literal["side", "hero"]] | None = None,
 ) -> tuple[str, list[Event], frozenset[str], int]:
-    """Fit rich cards into a safe HTML budget, favoring nearby branches."""
+    """Fit chronologically displayed cards into both budgets by distance."""
 
-    rendered_events = list(events)
-    priority = sorted(
-        rendered_events,
-        key=lambda event: distance_priority(event, distance_by_branch_code),
-    )
-    omitted_count = initially_omitted_count
+    # Rank display indices so distance ties keep the original order.
+    ranked_indices = sorted(
+        range(len(events)),
+        key=lambda index: distance_priority(events[index], distance_by_branch_code),
+    )[:MAX_EMAIL_EVENTS]
+    displayed = {
+        index: _display_event(
+            events[index], image_url_overrides, image_layout_overrides
+        )
+        for index in ranked_indices
+    }
+    priority = list(displayed.values())
+    rendered_events = [
+        displayed[index] for index in range(len(events)) if index in displayed
+    ]
+    omitted_count = len(events) - len(rendered_events)
     # Card markup depends on display fields including image/CID overrides.
     rendered_cards = {
         (event, compact): render_event_card(
@@ -223,36 +234,18 @@ def build_digest(
 
     child_name = normalize_child_name(child_name)
 
-    week_start = next_week_start(reference_date)
-    week_end = week_start + timedelta(days=6)
-    weekly_events, included = select_digest_events(
+    week_start, week_end = digest_week_bounds(reference_date)
+    weekly_events, source_included = select_digest_events(
         events,
         birth_date=birth_date,
         filter_mode=filter_mode,
         week_start=week_start,
         week_end=week_end,
     )
-    source_included = included
     distances = distance_by_branch_code or {}
-    initially_omitted_count = max(0, len(included) - MAX_EMAIL_EVENTS)
-    if initially_omitted_count:
-        budget_priority = sorted(
-            included,
-            key=lambda event: distance_priority(event, distances),
-        )
-        kept_identities = {
-            event_identity(event) for event in budget_priority[:MAX_EMAIL_EVENTS]
-        }
-        included = [
-            event for event in included if event_identity(event) in kept_identities
-        ]
-    included = [
-        _display_event(event, image_url_overrides, image_layout_overrides)
-        for event in included
-    ]
     rendered_html, email_events, full_event_ids, email_omitted_count = (
         _render_budgeted_html(
-            included,
+            source_included,
             child_name=child_name,
             birth_date=birth_date,
             week_start=week_start,
@@ -262,7 +255,8 @@ def build_digest(
             source_errors=source_errors,
             source_warnings=source_warnings,
             distance_by_branch_code=distances,
-            initially_omitted_count=initially_omitted_count,
+            image_url_overrides=image_url_overrides,
+            image_layout_overrides=image_layout_overrides,
         )
     )
     subject = (
