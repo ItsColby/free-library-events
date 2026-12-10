@@ -567,7 +567,6 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
     async def _async_fetch_data(self) -> LibraryData:
         """Fetch every selected branch, retaining partial successes."""
 
-        self._notify_consecutive_failure_attempt = False
         today = dt_util.now().date()
         week_start, coverage_end = digest_week_bounds(today)
         age_categories = source_age_categories_for_window(

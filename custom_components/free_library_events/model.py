@@ -21,7 +21,6 @@ FILTER_MODE_FITS: dict[str, frozenset[str]] = {
     "Recommended": frozenset({"best", "good", "possible"}),
     "Broad": frozenset({"best", "good", "possible", "broad"}),
 }
-FILTER_MODES = tuple(FILTER_MODE_FITS)
 EN_DASH = "\N{EN DASH}"
 MAX_CHILD_NAME_LENGTH = 80
 MAX_DESCRIPTION_LINKS = 50
@@ -211,7 +210,7 @@ def _safe_http_url(value: str, base_url: str = "") -> str:
 
 class _HTMLTextExtractor(HTMLParser):
     def __init__(self, base_url: str) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__()
         self.base_url = base_url
         self.parts: list[str] = []
         self.links: list[DescriptionLink] = []
@@ -293,7 +292,7 @@ class HTMLDescriptionSanitizer(HTMLParser):
     )
 
     def __init__(self, base_url: str) -> None:
-        super().__init__(convert_charrefs=True)
+        super().__init__()
         self.base_url = base_url
         self.parts: list[str] = []
         self._stack: list[tuple[str, str]] = []
@@ -412,7 +411,7 @@ class HTMLDescriptionSanitizer(HTMLParser):
 
     def rendered_html(self) -> str:
         self._close_from(0)
-        return "".join(self.parts).strip()
+        return "".join(self.parts)
 
 
 def current_week_start(reference_date: date) -> date:
@@ -428,18 +427,27 @@ def digest_week_bounds(reference_date: date) -> tuple[date, date]:
     return monday, monday + timedelta(days=6)
 
 
+def normalize_display_name(value: str, maximum: int) -> str | None:
+    """Collapse whitespace and reject oversized names or remaining control characters."""
+
+    name = " ".join(value.split())
+    if len(name) > maximum or any(
+        ord(character) < 32 or ord(character) == 127 for character in name
+    ):
+        return None
+    return name
+
+
 def normalize_child_name(value: object) -> str:
     """Return a bounded single-line display name safe for email subjects."""
 
     if not isinstance(value, str):
         raise TypeError("invalid_child_name")
-    child_name = " ".join(value.split())
+    child_name = normalize_display_name(value, MAX_CHILD_NAME_LENGTH)
+    if child_name is None:
+        raise ValueError("invalid_child_name")
     if not child_name:
         raise ValueError("child_name_required")
-    if len(child_name) > MAX_CHILD_NAME_LENGTH or any(
-        ord(character) < 32 or ord(character) == 127 for character in child_name
-    ):
-        raise ValueError("invalid_child_name")
     return child_name
 
 
@@ -775,7 +783,7 @@ _IN_PERSON_EVENT_PATTERN = r"\bin[ -]person\b|\b(?:at|inside)\s+the\s+library\b"
 def event_modality(
     title: str, description: str
 ) -> Literal["in_person", "online", "hybrid"]:
-    """Return modality only when the publisher uses explicit event wording."""
+    """Classify attendance as online or hybrid only with affirmative wording."""
 
     searchable = f"{title}\n{description}"
     online = has_positive_claim(_ONLINE_EVENT_PATTERN, searchable)
@@ -815,15 +823,15 @@ def is_trusted_publisher_https_url(url: str) -> bool:
 def parse_feed(
     xml_content: bytes | str,
     branch: Branch,
-    age_category: str | None = None,
+    age_category: str,
 ) -> tuple[list[Event], int]:
     """Parse one official branch RSS feed."""
 
     items = _safe_feed_items(xml_content)
     events: list[Event] = []
     for item in items[:MAX_PARSED_RSS_ITEMS]:
-        start_date_text = (item.findtext("startdate") or "").strip()
-        start_time_text = (item.findtext("starttime") or "").strip()
+        start_date_text = item.findtext("startdate", default="").strip()
+        start_time_text = item.findtext("starttime", default="").strip()
         if not start_date_text or not start_time_text:
             continue
         try:
@@ -832,16 +840,16 @@ def parse_feed(
             start_time = time.strptime(normalized_time, "%I:%M %p")
         except ValueError:
             continue
-        link = _safe_http_url(item.findtext("link") or "") or _safe_http_url(
-            item.findtext("guid") or ""
+        link = _safe_http_url(item.findtext("link", default="")) or _safe_http_url(
+            item.findtext("guid", default="")
         )
         trailer = f"{start_date_text}, {start_time_text} - {branch.name}"
         description, description_links, description_html = _description_data(
-            item.findtext("description") or "",
+            item.findtext("description", default=""),
             trailer,
             link or branch.calendar_url,
         )
-        title = clean_title(item.findtext("title") or "", branch)
+        title = clean_title(item.findtext("title", default=""), branch)
         if (
             len(title) > MAX_EVENT_TITLE_LENGTH
             or len(description) > MAX_EVENT_DESCRIPTION_LENGTH
@@ -856,10 +864,10 @@ def parse_feed(
                 description=description,
                 link=link,
                 image_url=clean_image_url(
-                    item.findtext("eventimage") or "", branch.rss_url
+                    item.findtext("eventimage", default=""), branch.rss_url
                 ),
                 branch=branch,
-                age_categories=(age_category,) if age_category else (),
+                age_categories=(age_category,),
                 end_at=explicit_end_at(event_date, start_time, description),
                 description_links=description_links,
                 description_html=description_html,
@@ -1001,6 +1009,10 @@ def event_is_active(event: Event) -> bool:
     return INACTIVE_TITLE_RE.search(event.title) is None
 
 
+_NEGATED_CLAIM_PREFIX = (
+    r"\b(?:no(?:\s+longer)?|not|without|never|cannot|"
+    r"(?:isn|aren|wasn|weren|won|can)['\u2019]t)"
+)
 _NEGATED_CLAIM_END_RE = re.compile(
     r"^\s*(?:"
     r"(?:not|no\s+longer|(?:is|are|was|were)\s+(?:not|no\s+longer)|"
@@ -1021,16 +1033,14 @@ def has_positive_claim(pattern: str, text: str) -> bool:
         after = text[match.end() : match.end() + 60]
         if (
             re.search(
-                r"\b(?:no(?:\s+longer)?|not|without|never|cannot|"
-                r"(?:isn|aren|wasn|weren|won|can)['\u2019]t)\s+"
+                rf"{_NEGATED_CLAIM_PREFIX}\s+"
                 r"(?:(?:an?|any|be|being|have|having|for|offer(?:ing)?|"
                 r"provid(?:e|ing))\s+){0,3}$",
                 before,
                 re.IGNORECASE,
             )
             or re.search(
-                r"\b(?:no(?:\s+longer)?|not|without|never|cannot|"
-                r"(?:isn|aren|wasn|weren|won|can)['\u2019]t)\b[^.;!?\n]{0,45}"
+                rf"{_NEGATED_CLAIM_PREFIX}\b[^.;!?\n]{{0,45}}"
                 r"\b(?:or|nor)\s+(?:an?\s+)?$",
                 before,
                 re.IGNORECASE,

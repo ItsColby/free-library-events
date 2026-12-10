@@ -47,7 +47,7 @@ from .const import (
     MIN_SCAN_INTERVAL,
     NAME,
 )
-from .model import BRANCHES, FILTER_MODES
+from .model import BRANCHES, FILTER_MODE_FITS
 from .webcal import webcal_subscription_urls
 
 
@@ -87,7 +87,7 @@ def _behavior_schema(defaults: dict[str, Any]) -> probatio.Schema:
         {
             probatio.Required(
                 CONF_FILTER_MODE, default=defaults[CONF_FILTER_MODE]
-            ): SelectSelector(SelectSelectorConfig(options=list(FILTER_MODES))),
+            ): SelectSelector(SelectSelectorConfig(options=list(FILTER_MODE_FITS))),
             probatio.Required(
                 CONF_CALENDAR_DURATION,
                 default=defaults[CONF_CALENDAR_DURATION],

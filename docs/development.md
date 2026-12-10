@@ -26,18 +26,26 @@ To support another branch, extend the [public registry](../custom_components/fre
 
 ## Run the checks locally
 
+Create and activate a Python 3.14 virtual environment before running either group of checks. On Linux or WSL, use these commands.
+
+```bash
+python3.14 -m venv .venv
+source .venv/bin/activate
+```
+
+For the static checks in Windows PowerShell, run `python -m venv .venv` with Python 3.14 on your PATH, then activate it with `.\.venv\Scripts\Activate.ps1`.
+
 ```bash
 python -m pip install --group dev
 pre-commit install
 pre-commit run --all-files
 ```
 
-Use Linux or WSL with Python 3.14 and install the entire `ha-current`
-[dependency group](../pyproject.toml) to keep Core, the harness, and mypy aligned.
+For the Home Assistant checks, use Linux or WSL and install the entire
+`ha-current` [dependency group](../pyproject.toml) in the active environment to
+keep Core, the harness, and mypy aligned.
 
 ```bash
-python3.14 -m venv .venv
-source .venv/bin/activate
 python -m pip install --group ha-current
 python -m pip check
 python -m mypy

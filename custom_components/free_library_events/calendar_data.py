@@ -18,8 +18,8 @@ from .email_render import (
     event_location_note,
     related_link_lines,
 )
-from .matching import classify_event, include_fit
-from .model import Event, event_calendar_span, event_identity, event_is_active
+from .matching import event_matches
+from .model import Event, event_calendar_span, event_identity
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,10 +58,7 @@ def build_calendar_items(
 
     items: list[LibraryCalendarItem] = []
     for event in snapshot:
-        if not event_is_active(event):
-            continue
-        fit = classify_event(event, birth_date)
-        if not include_fit(fit, filter_mode):
+        if not event_matches(event, birth_date, filter_mode):
             continue
         start, end = event_calendar_span(event, duration)
         details_url = event_details_url(event)

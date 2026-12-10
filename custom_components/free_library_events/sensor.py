@@ -30,8 +30,8 @@ from .coordinator import (
     supplemental_coverage,
 )
 from .entity import service_device_info
-from .matching import classify_event, include_fit
-from .model import BRANCHES, current_week_start, event_is_active
+from .matching import event_matches
+from .model import BRANCHES, current_week_start
 
 PARALLEL_UPDATES = 0
 
@@ -141,8 +141,7 @@ def _build_status_projection(
         1
         for event in data.events
         if week_start <= event.event_date <= week_end
-        and event_is_active(event)
-        and include_fit(classify_event(event, birth_date), filter_mode)
+        and event_matches(event, birth_date, filter_mode)
     )
     if not last_update_success:
         state = "error"
@@ -248,15 +247,10 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
                 self._handle_core_config_update,
             )
         )
+        self.async_on_remove(self._cancel_scheduled_projection)
         evaluation_time = self._sync_time_zone(self.hass)
         self._update_projection(evaluation_time)
         self._schedule_projection_deadline(evaluation_time)
-
-    async def async_will_remove_from_hass(self) -> None:
-        """Cancel the local projection boundary when the entity unloads."""
-
-        self._cancel_scheduled_projection()
-        await super().async_will_remove_from_hass()
 
     @callback
     def _handle_coordinator_update(self) -> None:

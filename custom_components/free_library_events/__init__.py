@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 import probatio
+from homeassistant.components import media_source
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import (
@@ -118,9 +119,9 @@ def _smtp_attachments(
         attachments.append(
             {
                 "media_source": {
-                    "media_content_id": (
-                        "media-source://media_source/"
-                        f"{source_directory_id}/{relative_path.as_posix()}"
+                    "media_content_id": media_source.generate_media_source_id(
+                        media_source.DOMAIN,
+                        f"{source_directory_id}/{relative_path.as_posix()}",
                     ),
                     "media_content_type": (_SMTP_IMAGE_CONTENT_TYPES[path.suffix]),
                 },

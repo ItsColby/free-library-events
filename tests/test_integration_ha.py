@@ -903,6 +903,25 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
     scheduled[2][2].assert_called_once_with()
 
 
+async def test_status_projection_cancels_on_aborted_add(
+    tmp_path: Path,
+    projection_schedule: list[tuple[Callable[[datetime], None], datetime, Mock]],
+) -> None:
+    hass = HomeAssistant(str(tmp_path))
+    entry = _entry()
+    coordinator = LibraryDataCoordinator(
+        hass, entry, Mock(spec=LibraryClient), (), date(2025, 1, 15), timedelta(hours=6)
+    )
+    status = LibraryStatusSensor(entry, coordinator)
+    status.add_to_platform_start(hass, Mock(), None)
+    await status.async_added_to_hass()
+
+    status.add_to_platform_abort()
+
+    assert len(projection_schedule) == 1
+    projection_schedule[0][2].assert_called_once_with()
+
+
 async def test_status_publishes_each_consecutive_failure_attempt(
     hass: HomeAssistant,
 ) -> None:
@@ -1845,7 +1864,7 @@ def test_calendar_classifies_each_snapshot_once(
 ) -> None:
     events = selection_calendar.coordinator.data.events
     with patch(
-        "custom_components.free_library_events.calendar_data.classify_event",
+        "custom_components.free_library_events.matching.classify_event",
         wraps=classify_event,
     ) as classify:
         first = selection_calendar._calendar_items()

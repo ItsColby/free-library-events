@@ -9,7 +9,7 @@ from typing import Literal
 
 from .email_render import (
     MIDDLE_DOT,
-    bounded_text,
+    clip_text,
     event_chip_specs,
     event_location_note,
     google_calendar_url,
@@ -76,8 +76,7 @@ def _display_event(
 ) -> Event:
     """Return an email-bounded event while preserving source data upstream."""
 
-    description = bounded_text(event.description, MAX_CARD_DESCRIPTION_CHARS)
-    truncated = description != " ".join(event.description.split())
+    description, truncated = clip_text(event.description, MAX_CARD_DESCRIPTION_CHARS)
     identity = (
         event_identity(event)
         if image_url_overrides is not None or image_layout_overrides is not None
@@ -120,8 +119,7 @@ def _render_budgeted_html(
     week_end: date,
     branches: Sequence[Branch],
     duration_minutes: int,
-    source_errors: Sequence[str],
-    source_warnings: Sequence[str],
+    show_source_note: bool,
     distance_by_branch_code: Mapping[str, float],
     image_url_overrides: Mapping[str, str] | None = None,
     image_layout_overrides: Mapping[str, Literal["side", "hero"]] | None = None,
@@ -168,8 +166,7 @@ def _render_budgeted_html(
             week_end=week_end,
             branches=branches,
             duration_minutes=duration_minutes,
-            source_errors=source_errors,
-            source_warnings=source_warnings,
+            show_source_note=show_source_note,
             full_event_ids=full_ids,
             email_omitted_count=omitted_count,
             rendered_cards=rendered_cards,
@@ -243,6 +240,7 @@ def build_digest(
         week_end=week_end,
     )
     distances = distance_by_branch_code or {}
+    show_source_note = bool(source_errors or source_warnings)
     rendered_html, email_events, full_event_ids, email_omitted_count = (
         _render_budgeted_html(
             source_included,
@@ -252,8 +250,7 @@ def build_digest(
             week_end=week_end,
             branches=selected_branches,
             duration_minutes=duration_minutes,
-            source_errors=source_errors,
-            source_warnings=source_warnings,
+            show_source_note=show_source_note,
             distance_by_branch_code=distances,
             image_url_overrides=image_url_overrides,
             image_layout_overrides=image_layout_overrides,
@@ -275,8 +272,7 @@ def build_digest(
             week_end=week_end,
             branches=selected_branches,
             duration_minutes=duration_minutes,
-            source_errors=source_errors,
-            source_warnings=source_warnings,
+            show_source_note=show_source_note,
             email_omitted_count=email_omitted_count,
         ),
         "html": rendered_html,

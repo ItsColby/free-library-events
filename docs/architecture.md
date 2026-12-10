@@ -25,7 +25,7 @@ See [tests by contract](development.md#start-with-the-affected-contract).
 
 A source is a branch and official age-category pair keyed as `branch_code:age_category`. Each refresh plans sources using the birth date and Home Assistant's local date through 90 days ahead. For minors it adds all minor categories to find explicitly inclusive events. Adult and senior sources follow the overlapping local age windows. The plan keeps categories on both sides of any life-stage boundary in the horizon. Coverage recovery targets the [digest week's Sunday](usage.md#render-and-send-a-weekly-digest).
 
-Base feeds are fetched concurrently through [`LibraryClient`](../custom_components/free_library_events/api.py), which uses Home Assistant's shared HTTP session, bounds requests, and parses off the event loop. Every request and redirect requires HTTPS on an allowed publisher host with no credentials or nondefault port.
+Base feeds are fetched concurrently through [`LibraryClient`](../custom_components/free_library_events/api.py), which uses Home Assistant's shared HTTP session, bounds requests, and parses off the event loop. The [publisher URL policy](../custom_components/free_library_events/model.py) applies to the initial request and every redirect.
 
 The [coordinator](../custom_components/free_library_events/coordinator.py) expands unresolved capped sources through RSS feeds for `OFFICIAL_EVENT_TYPES`, prioritizing the digest week's relevant ages, then nearby age windows. Each source's timeout starts when it acquires a slot. A source or phase timeout reports `expansion_timeout` and discards that source's fetched shards.
 
@@ -59,7 +59,7 @@ Email display truncation preserves the occurrence identity, calendar UID, and in
 
 Matching is deterministic and evaluates age **on the event date**. It first considers explicit numeric age wording, then matching publisher categories and specific audience wording, followed by explicit inclusive language. A nonmatching publisher category blocks generic family-oriented inference, while explicit inclusive wording can support a match. Events before the birth date are excluded. Age and source-category windows consider only dates on or after birth; a wholly pre-birth window has no categories.
 
-Age-group words match whole words. Baby, infant, toddler, preschool, school-age, and teen wording must describe an audience or a recognizable program to establish a match, so incidental references do not supply positive age evidence.
+[Audience matching](../custom_components/free_library_events/matching.py) requires wording that identifies who can participate or describes a recognized program. Incidental mentions can refer to a topic or another role, so they supply no evidence of eligibility.
 
 Explicit numeric ranges joined directly by `or`, such as “ages 3 to 5 or ages 6 to 8,” can describe alternative eligible ages. Each range needs its own age context or units. Intervening roles, session qualifiers, or paragraph breaks prevent the ranges from combining.
 
@@ -89,11 +89,11 @@ The [digest action](usage.md#render-and-send-a-weekly-digest) captures the profi
 
 Event details, registration, directions, and Google Calendar creation are user-followed links. Google Calendar creation links give their 4,096-character budget first to the official listing and required location and fallback-duration context, then to optional related links and description text. If the required content exceeds the budget, the email omits the creation link and keeps the official listing.
 
-For clients that ignore responsive CSS, the [email renderer](../custom_components/free_library_events/email_render.py) uses presentation tables, percentage line heights, cell spacing, and a stacked layout. Posters retain their aspect ratio at a fixed fallback width and expand in responsive clients. Branch-calendar columns stack on narrow screens.
+The digest must remain readable in clients that ignore responsive CSS. See the [email renderer](../custom_components/free_library_events/email_render.py) and [markup tests](../tests/test_digest.py) for the fallback and responsive layouts.
 
 With [embedding enabled](usage.md#include-inline-event-images), [`email_images.py`](../custom_components/free_library_events/email_images.py) deduplicates URLs, limits downloads, and revalidates redirects. Supported file signatures identify image types. Transient request failures and batch limits can retain a remote-image fallback. Invalid data, unsafe redirects, missing images, and per-file oversize failures omit the image.
 
-Images are stored in unique, marked `run-...` directories. CID values use attachment basenames, and only images referenced by final HTML are returned. Rollback only removes a run created by that invocation, preserving existing runs on name collisions. Cleanup requires the expected name and marker. The storage task schedules cleanup even if the caller cancels during writes. Later embedded renders attempt to purge stale runs, and startup can purge runs at the current location before expiry. Setup and rendering continue if the image directory is unreadable. Filesystem errors or downtime can delay removal.
+The [image store](../custom_components/free_library_events/email_images.py) owns run directories, rollback, and cleanup eligibility. CID values use attachment basenames, and only images referenced by final HTML are returned. The [storage task](../custom_components/free_library_events/__init__.py) schedules cleanup even if the caller cancels during writes. Later embedded renders attempt to purge stale runs, and startup can purge runs at the current location before expiry. Setup and rendering continue if the image directory is unreadable. Filesystem errors or downtime can delay removal.
 
 ## WebCal is a revocable read capability
 

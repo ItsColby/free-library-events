@@ -150,7 +150,7 @@ class BranchFeed:
             return False
         if self.source_count < RSS_ITEM_LIMIT:
             return True
-        return bool(
+        return (
             self.ordered
             and self.last_event_date is not None
             and self.last_event_date > end_date
