@@ -1028,10 +1028,18 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
     hass: HomeAssistant,
 ) -> None:
     request_slot = asyncio.Semaphore(1)
+    request_duration = 1
+    loop_time = hass.loop.time()
+
+    def advance_request_time() -> None:
+        nonlocal loop_time
+        loop_time += request_duration
 
     async def expand_feed(_branch, _age_category, base_feed, _coverage_end):
         async with request_slot:
-            await asyncio.sleep(0.1)
+            # Let the response and timeout timers run on the same clock.
+            hass.loop.call_soon(advance_request_time)
+            await asyncio.sleep(request_duration)
         return replace(base_feed, type_shards_queried=len(OFFICIAL_EVENT_TYPES))
 
     branches = tuple(BRANCHES.values())
@@ -1041,6 +1049,7 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
     expand.side_effect = expand_feed
 
     with (
+        patch.object(hass.loop, "time", new=lambda: loop_time),
         patch(
             "custom_components.free_library_events.coordinator.dt_util.now",
             return_value=datetime(2026, 7, 18, tzinfo=LOCAL_TIME_ZONE),
@@ -1048,16 +1057,15 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
         patch(
             "custom_components.free_library_events.coordinator."
             "TYPE_EXPANSION_TIMEOUT_SECONDS",
-            0.35,
+            3.5,
         ),
     ):
         data = await coordinator._async_update_data()
 
-    load_note = "real-time bound; rerun alone"
-    assert expand.await_count == len(branches), load_note
+    assert expand.await_count == len(branches)
     assert [status.type_shard_failures for status in data.source_statuses.values()] == [
         ()
-    ] * len(branches), load_note
+    ] * len(branches)
 
 
 async def test_client_propagates_type_shard_cancellation() -> None:
