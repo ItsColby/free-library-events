@@ -39,8 +39,8 @@ from .model import (
     Event,
     age_categories_for_window,
     age_in_months,
+    digest_week_bounds,
     merge_events,
-    next_week_start,
     source_age_categories_for_window,
 )
 
@@ -263,19 +263,15 @@ def source_expansion_details(
 def type_expansion_source_keys(
     statuses: dict[str, BranchFeed],
     birth_date: date,
-    today: date,
+    week_start: date,
     coverage_end: date,
 ) -> tuple[str, ...]:
     """Select capped sources while covering current ages before nearby windows."""
 
     current_categories = set(
-        age_categories_for_window(
-            birth_date,
-            next_week_start(today),
-            coverage_end,
-        )
+        age_categories_for_window(birth_date, week_start, coverage_end)
     )
-    child_months = age_in_months(birth_date, next_week_start(today))
+    child_months = age_in_months(birth_date, week_start)
 
     def expansion_priority(key: str) -> tuple[bool, float, int, str]:
         branch_code, category = key.split(":", 1)
@@ -573,7 +569,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
 
         self._notify_consecutive_failure_attempt = False
         today = dt_util.now().date()
-        coverage_end = next_week_start(today) + timedelta(days=6)
+        week_start, coverage_end = digest_week_bounds(today)
         age_categories = source_age_categories_for_window(
             self.birth_date,
             today,
@@ -637,7 +633,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         expansion_keys = type_expansion_source_keys(
             statuses,
             self.birth_date,
-            today,
+            week_start,
             coverage_end,
         )
         expansion_slots = asyncio.Semaphore(MAX_CONCURRENT_TYPE_EXPANSIONS)

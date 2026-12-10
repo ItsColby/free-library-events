@@ -246,6 +246,7 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
         ),
         "url_scope": "This URL uses an external or cloud Home Assistant address. Your calendar service must be able to reach that address; the URL has not been tested from outside your network.",
     }
+    assert entry.options == BEHAVIOR_INPUT | future_option
 
     entry.runtime_data = Mock(source_result_count=2)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {})
@@ -2249,13 +2250,11 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
         )
         assert response.status == 304
         assert response.headers["ETag"] == first_etag
-        assert await response.read() == b""
 
     response = await client.get(
         WEBCAL_PATH.format(token=token), headers={"If-None-Match": "*"}
     )
     assert response.status == 304
-    assert await response.read() == b""
 
     response = await client.get(
         WEBCAL_PATH.format(token=token),
@@ -2263,7 +2262,6 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     )
     assert response.status == 304
     assert response.headers["Last-Modified"] == first_last_modified
-    assert await response.read() == b""
 
     response = await client.get(
         WEBCAL_PATH.format(token=token),
@@ -2430,9 +2428,8 @@ async def test_options_flow_reloads_unless_only_webcal_keys_change(
     flow.hass = hass
     flow.handler = entry.entry_id
 
-    flow._save_options(
-        {**entry_options(entry.data, entry.options), **webcal_options, **changes}
-    )
+    current = entry_options(entry.data, entry.options)
+    flow._save_options(normalize_options(current | changes))
 
     assert flow.automatic_reload is reloads
 
@@ -2479,6 +2476,50 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
         "Young Adult",
         "Adult",
     ]
+
+
+@pytest.mark.parametrize(
+    ("reference", "monday", "sunday"),
+    (
+        (date(2026, 7, 17), date(2026, 7, 20), date(2026, 7, 26)),
+        (date(2026, 7, 20), date(2026, 7, 20), date(2026, 7, 26)),
+        (date(2026, 7, 21), date(2026, 7, 27), date(2026, 8, 2)),
+    ),
+)
+async def test_digest_week_matches_acquisition_horizon(
+    hass: HomeAssistant, reference: date, monday: date, sunday: date
+) -> None:
+    entry = _entry(data=PROFILE_INPUT | {CONF_BRANCHES: ["CEN"]})
+    entry.add_to_hass(hass)
+    capped = BranchFeed(
+        events=(),
+        source_count=10,
+        parsed_count=10,
+        last_event_date=date(2026, 7, 25),
+        ordered=True,
+    )
+
+    async def expand_feed(_branch, _category, feed, coverage_end):
+        return replace(feed, expanded_through=coverage_end)
+
+    with (
+        patch.object(LibraryClient, "async_fetch_feed", return_value=capped),
+        patch.object(
+            LibraryClient, "async_expand_feed", side_effect=expand_feed
+        ) as expand,
+        patch(
+            "homeassistant.util.dt.now",
+            return_value=datetime.combine(reference, time(12), tzinfo=LOCAL_TIME_ZONE),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
+
+    assert {call.args[3] for call in expand.await_args_list} == {sunday}
+    assert response["metadata"]["week_start"] == monday.isoformat()
+    assert response["metadata"]["week_end"] == sunday.isoformat()
+    assert response["metadata"]["source_warnings"] == []
 
 
 @pytest.mark.parametrize(

@@ -28,6 +28,7 @@ from .const import (
     NAME,
 )
 from .coordinator import LibraryConfigEntry
+from .model import format_calendar_timestamp
 
 WEBCAL_PATH = f"/api/{DOMAIN}/calendar/{{token}}.ics"
 DATA_WEBCAL_VIEW_REGISTERED = f"{DOMAIN}_webcal_view_registered"
@@ -137,7 +138,7 @@ class FreeLibraryEventsCalendarFeedView(HomeAssistantView):
 
 
 def _as_utc_second(value: datetime) -> datetime:
-    """Normalize a timestamp to UTC with the HTTP and iCalendar second precision."""
+    """Normalize an HTTP cache timestamp to whole UTC seconds."""
 
     return value.astimezone(UTC).replace(microsecond=0)
 
@@ -154,7 +155,7 @@ def _is_not_modified(request: web.Request, etag: str, last_modified: datetime) -
     modified_since = request.if_modified_since
     if modified_since is None:
         return False
-    return _as_utc_second(modified_since) >= last_modified
+    return modified_since >= last_modified
 
 
 def _loaded_entry_for_token(
@@ -186,7 +187,7 @@ def render_icalendar(
 ) -> str:
     """Serialize calendar items as deterministic RFC 5545 content."""
 
-    stamp = _format_utc(fetched_at)
+    stamp = format_calendar_timestamp(fetched_at)
     refresh_duration = _format_duration(refresh_seconds)
     lines = [
         "BEGIN:VCALENDAR",
@@ -208,8 +209,8 @@ def render_icalendar(
                 f"UID:{_escape_text(item.uid)}@free-library-events.home-assistant",
                 f"DTSTAMP:{stamp}",
                 f"LAST-MODIFIED:{stamp}",
-                f"DTSTART:{_format_utc(item.start)}",
-                f"DTEND:{_format_utc(item.end)}",
+                f"DTSTART:{format_calendar_timestamp(item.start)}",
+                f"DTEND:{format_calendar_timestamp(item.end)}",
                 f"SUMMARY:{_escape_text(item.summary)}",
                 f"DESCRIPTION:{_escape_text(item.description)}",
                 f"LOCATION:{_escape_text(item.location)}",
@@ -223,10 +224,6 @@ def render_icalendar(
     lines.append("END:VCALENDAR")
     physical_lines = [physical for line in lines for physical in _fold_line(line)]
     return "\r\n".join(physical_lines) + "\r\n"
-
-
-def _format_utc(value: datetime) -> str:
-    return _as_utc_second(value).strftime("%Y%m%dT%H%M%SZ")
 
 
 def _format_duration(seconds: int) -> str:

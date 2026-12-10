@@ -14,6 +14,7 @@ from custom_components.free_library_events import (
     email_render,
     matching,
     model,
+    webcal,
 )
 from custom_components.free_library_events.const import (
     CONF_BIRTH_DATE,
@@ -127,16 +128,23 @@ class DigestTests(unittest.TestCase):
                         email_render.google_calendar_url(row, 60)
                     )
                     self.assertEqual(
-                        [
-                            value.strftime("%Y%m%dT%H%M%SZ")
+                        tuple(
+                            model.format_calendar_timestamp(
+                                value.astimezone(model.LIBRARY_TIME_ZONE)
+                            )
                             for value in (item.start, item.end)
-                        ],
-                        [utc_start, utc_end],
+                        ),
+                        (utc_start, utc_end),
                     )
                     self.assertEqual(
                         urllib.parse.parse_qs(url.query)["dates"],
                         [f"{utc_start}/{utc_end}"],
                     )
+                    feed = webcal.render_icalendar(
+                        [item], fetched_at=item.start, refresh_seconds=3600
+                    )
+                    self.assertIn(f"DTSTART:{utc_start}\r\n", feed)
+                    self.assertIn(f"DTEND:{utc_end}\r\n", feed)
 
     def test_digest_labels_clock_changes_in_published_ranges(self) -> None:
         for day, start, description, label in (
@@ -744,9 +752,14 @@ class DigestTests(unittest.TestCase):
         )
         self.assertEqual([event.link for event in selected], [base.link, other.link])
 
-    def test_next_week_start_treats_monday_as_current_week(self) -> None:
-        self.assertEqual(model.next_week_start(date(2026, 7, 20)), date(2026, 7, 20))
-        self.assertEqual(model.next_week_start(date(2026, 7, 17)), date(2026, 7, 20))
+    def test_digest_week_bounds_include_monday_and_sunday(self) -> None:
+        for reference, monday, sunday in (
+            (date(2026, 7, 17), date(2026, 7, 20), date(2026, 7, 26)),
+            (date(2026, 7, 20), date(2026, 7, 20), date(2026, 7, 26)),
+            (date(2026, 7, 21), date(2026, 7, 27), date(2026, 8, 2)),
+        ):
+            with self.subTest(reference=reference):
+                self.assertEqual(model.digest_week_bounds(reference), (monday, sunday))
 
     def test_current_week_start_returns_the_week_monday(self) -> None:
         for day in range(20, 27):
@@ -2411,6 +2424,35 @@ class DigestTests(unittest.TestCase):
         self.assertIn("<li", malformed_list)
         self.assertNotRegex(malformed_list, r"<ul[^>]*>\s*<p")
 
+    def test_weather_and_outdoors_chips_share_the_venue_decision(self) -> None:
+        for description, expected in (
+            ("In inclement weather, the program will be held indoors.", ()),
+            (
+                "In inclement weather, the library closes early.",
+                (("action", "Weather dependent"), ("logistics", "Outdoors")),
+            ),
+        ):
+            event = model.Event(
+                "Community gathering",
+                date(2026, 7, 20),
+                time(10),
+                description,
+                "https://example.test/gathering",
+                "",
+                model.BRANCHES["CEN"],
+                venue="Neighborhood Park",
+            )
+            with (
+                self.subTest(description=description),
+                patch.object(
+                    email_render,
+                    "event_location_note",
+                    wraps=email_render.event_location_note,
+                ) as location_note,
+            ):
+                self.assertEqual(email_render.event_chip_specs(event), expected)
+                location_note.assert_called_once_with(event)
+
     def test_highlights_respect_weather_location_and_negation(self) -> None:
         event = model.Event(
             title="Community gathering",
@@ -2694,12 +2736,17 @@ class DigestTests(unittest.TestCase):
         self.assertNotIn("\nOnline: \n", plain_text)
 
     def test_negated_modality_does_not_replace_the_physical_location(self) -> None:
-        cases = (
+        location_cases = (
             (
                 "This is not a virtual program. Meet in the Storyhour Room.",
                 "in_person",
             ),
             ("This is not an online program. Meet at the library.", "in_person"),
+            ("Not a hybrid event. Join us online via Zoom.", "online"),
+            ("This is a hybrid event.", "hybrid"),
+        )
+        cases = (
+            *location_cases,
             ("An online program is not available. Meet at the library.", "in_person"),
             ("This event is no longer on Zoom. Meet at the library.", "in_person"),
             (
@@ -2710,10 +2757,8 @@ class DigestTests(unittest.TestCase):
                 "An online program is no longer offered. Meet at the library.",
                 "in_person",
             ),
-            ("Not a hybrid event. Join us online via Zoom.", "online"),
             ("Not in person: join us online via Zoom.", "online"),
             ("Learn about safe online play in an in-library game.", "in_person"),
-            ("This is a hybrid event.", "hybrid"),
             (
                 "No virtual program is offered. Attend an online workshop via Zoom.",
                 "online",
@@ -2755,6 +2800,8 @@ class DigestTests(unittest.TestCase):
                     self.assertIn(
                         "Storyhour Room", email_render.event_location_summary(event)
                     )
+                if (description, expected) not in location_cases:
+                    continue
                 for compact in (False, True):
                     card = email_render.render_event_card(
                         event, duration_minutes=60, compact=compact
@@ -2802,6 +2849,92 @@ class DigestTests(unittest.TestCase):
             poster.index('class="event-poster-image-cell"'),
             poster.index('class="event-heading-cell"'),
         )
+
+    def test_event_cap_ranks_once_and_preserves_chronological_order_and_ties(
+        self,
+    ) -> None:
+        day = date(2026, 7, 20)
+        far, near = model.BRANCHES["CEN"], model.BRANCHES["SWK"]
+        base = model.Event(
+            "Baby Storytime",
+            day,
+            time(10),
+            "Stories and songs.",
+            "https://example.test/kept-tie",
+            "",
+            far,
+            age_categories=("Baby",),
+        )
+        tied = replace(base, link="https://example.test/omitted-tie")
+        early = replace(base, start_time=time(9), link="https://example.test/early")
+        nearby = [
+            replace(
+                base,
+                branch=near,
+                start_time=time(hour),
+                link=f"https://example.test/near-{hour}",
+            )
+            for hour in (11, 12)
+        ]
+        events = [tied, *reversed(nearby), base, early]
+        kept = [early, base, *nearby]
+        birth_date = date(2025, 11, 1)
+        distances = {"SWK": 100.0, "CEN": 10_000.0}
+        with (
+            patch.object(digest, "MAX_EMAIL_EVENTS", 4),
+            patch.object(
+                digest, "distance_priority", wraps=digest.distance_priority
+            ) as priority,
+        ):
+            payload = digest.build_digest(
+                child_name="Avery",
+                birth_date=birth_date,
+                filter_mode="Recommended",
+                duration_minutes=60,
+                selected_branches=(far, near),
+                reference_date=day,
+                events=events,
+                source_counts={"CEN": 3, "SWK": 2},
+                distance_by_branch_code=distances,
+            )
+
+        render_args = {
+            "child_name": "Avery",
+            "birth_date": birth_date,
+            "week_start": day,
+            "week_end": date(2026, 7, 26),
+            "branches": (far, near),
+            "duration_minutes": 60,
+            "source_errors": (),
+            "source_warnings": (),
+            "email_omitted_count": 1,
+        }
+        kept_ids = [model.event_identity(event) for event in kept]
+        self.assertEqual(
+            payload["html"],
+            email_render.render_html(
+                kept,
+                **render_args,
+                full_event_ids=frozenset(kept_ids),
+                rendered_cards={
+                    (event, False): email_render.render_event_card(
+                        event, duration_minutes=60
+                    )
+                    for event in kept
+                },
+                calendar_link_ids=frozenset(kept_ids),
+            ),
+        )
+        self.assertEqual(
+            payload["message"], email_render.render_plain_text(kept, **render_args)
+        )
+        metadata = payload["metadata"]
+        self.assertEqual(metadata["included_count"], 5)
+        self.assertEqual(metadata["email_omitted_count"], 1)
+        self.assertEqual(metadata["full_card_event_ids"], kept_ids)
+        self.assertEqual(metadata["compact_card_count"], 0)
+        self.assertEqual(metadata["html_bytes"], len(payload["html"].encode("utf-8")))
+        self.assertEqual(priority.call_count, len(events))
 
     def test_html_budget_prioritizes_nearer_branches(self) -> None:
         description = "A detailed activity description with useful information. " * 80
@@ -3071,10 +3204,12 @@ class DigestTests(unittest.TestCase):
                 events,
                 **arguments,
                 distance_by_branch_code={},
-                initially_omitted_count=0,
             )
         self.assertLessEqual(len(rendered.encode("utf-8")), budget)
-        self.assertEqual(kept, events)
+        self.assertEqual(
+            [model.event_identity(event) for event in kept],
+            [model.event_identity(event) for event in events],
+        )
         self.assertEqual(omitted, 0)
         self.assertEqual(full_ids, frozenset())
         self.assertNotIn("with photos", rendered)

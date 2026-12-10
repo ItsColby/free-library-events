@@ -64,12 +64,11 @@ def _months_per_unit(unit: str | None) -> int:
 
 
 def _is_broad_years_only_upper_limit(
-    value: int, unit: str | None, child_months: float
+    value: int, months_per_unit: int, child_months: float
 ) -> bool:
     """Detect upper limits too broad to establish an early-childhood fit."""
 
-    is_years = unit is None or unit.lower().startswith(("year", "yr"))
-    return child_months < 36 and is_years and value >= 6
+    return child_months < 36 and months_per_unit == 12 and value >= 6
 
 
 def _has_age_range_evidence(match: re.Match[str]) -> bool:
@@ -122,10 +121,12 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
         if not (match.group("context") or match.group("unit")):
             continue
         upper_value = int(match.group("value"))
-        upper_unit = match.group("unit")
-        upper = (upper_value + 1) * _months_per_unit(upper_unit)
+        months_per_unit = _months_per_unit(match.group("unit"))
+        upper = (upper_value + 1) * months_per_unit
         if child_months < upper:
-            if _is_broad_years_only_upper_limit(upper_value, upper_unit, child_months):
+            if _is_broad_years_only_upper_limit(
+                upper_value, months_per_unit, child_months
+            ):
                 return "broad"
             return "best"
         return "exclude"
@@ -135,7 +136,8 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
         if not (upper_unit or match.group("context") or match.group("age_prefix")):
             continue
         upper_value = int(match.group("value"))
-        upper = upper_value * _months_per_unit(upper_unit)
+        months_per_unit = _months_per_unit(upper_unit)
+        upper = upper_value * months_per_unit
         if _MINIMUM_AGE_LEAD_RE.search(
             text, 0, match.start()
         ) and not _SUPERVISED_TRAIL_RE.match(text, match.end()):
@@ -145,7 +147,9 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
                 return "exclude"
             continue
         if child_months < upper:
-            if _is_broad_years_only_upper_limit(upper_value, upper_unit, child_months):
+            if _is_broad_years_only_upper_limit(
+                upper_value, months_per_unit, child_months
+            ):
                 return "broad"
             return "best"
         return "exclude"

@@ -179,6 +179,12 @@ def event_calendar_span(
     return start, end
 
 
+def format_calendar_timestamp(value: datetime) -> str:
+    """Format an instant as a compact UTC timestamp for calendar exports."""
+
+    return value.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+
+
 def _safe_http_url(value: str, base_url: str = "") -> str:
     try:
         value = value.strip()
@@ -415,10 +421,11 @@ def current_week_start(reference_date: date) -> date:
     return reference_date - timedelta(days=reference_date.weekday())
 
 
-def next_week_start(reference_date: date) -> date:
-    """Return the next Monday, treating Monday itself as this week's start."""
+def digest_week_bounds(reference_date: date) -> tuple[date, date]:
+    """Return the inclusive digest week starting on or after the reference date."""
 
-    return reference_date + timedelta(days=(7 - reference_date.weekday()) % 7)
+    monday = reference_date + timedelta(days=(7 - reference_date.weekday()) % 7)
+    return monday, monday + timedelta(days=6)
 
 
 def normalize_child_name(value: object) -> str:
@@ -575,11 +582,7 @@ def _clock_time(hour: str, minute: str | None, meridiem: str) -> time | None:
     if not 0 <= minute_value <= 59:
         return None
     normalized_meridiem = meridiem.lower().replace(".", "")
-    if normalized_meridiem == "pm" and value != 12:
-        value += 12
-    elif normalized_meridiem == "am" and value == 12:
-        value = 0
-    return time(value, minute_value)
+    return time(value % 12 + (12 if normalized_meridiem == "pm" else 0), minute_value)
 
 
 def explicit_end_at(
