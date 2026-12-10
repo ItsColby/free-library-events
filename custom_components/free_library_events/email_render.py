@@ -31,6 +31,14 @@ MAX_CALENDAR_URL_LENGTH = 4_096
 MAX_EVENT_CHIPS = 5
 EMAIL_CONTENT_WIDTH = 680
 EMAIL_POSTER_IMAGE_WIDTH = 440
+_SOURCE_NOTE = (
+    "Some feed requests failed or have unresolved coverage limits. "
+    "Use the official branch calendars to check for other events."
+)
+_ELIGIBILITY_DISCLAIMER = (
+    "Local age rules were applied to fetched event data. "
+    "Confirm eligibility, registration, and current times in the official listing."
+)
 
 
 def icon_for(event: Event) -> str:
@@ -165,7 +173,7 @@ def event_calendar_location(event: Event) -> str:
 
 
 def related_link_lines(event: Event) -> list[str]:
-    """Return plain-text equivalents for official links embedded in description."""
+    """Format related links from the RSS description as plain text."""
 
     unique_links = dict.fromkeys(
         (link.label, link.url) for link in event.description_links
@@ -263,13 +271,20 @@ def event_directions_url(event: Event) -> str:
 def bounded_text(value: str, maximum: int) -> str:
     """Shorten display text at a word boundary and mark the omission."""
 
+    return clip_text(value, maximum)[0]
+
+
+def clip_text(value: str, maximum: int) -> tuple[str, bool]:
+    """Return bounded text and whether any normalized text was clipped."""
+
     normalized = " ".join(value.split())
     if len(normalized) <= maximum:
-        return normalized
+        return normalized, False
     if maximum <= 1:
-        return "" if maximum == 0 else "\N{HORIZONTAL ELLIPSIS}"
+        return ("" if maximum == 0 else "\N{HORIZONTAL ELLIPSIS}"), True
     clipped = normalized[: maximum - 1].rsplit(" ", 1)[0].rstrip(" ,;:")
-    return (clipped or normalized[: maximum - 1]).rstrip() + "\N{HORIZONTAL ELLIPSIS}"
+    clipped = (clipped or normalized[: maximum - 1]).rstrip()
+    return clipped + "\N{HORIZONTAL ELLIPSIS}", True
 
 
 def _description_html(event: Event) -> str:
@@ -596,20 +611,6 @@ def subject_week_range(start: date, end: date) -> str:
     return f"{start:%b} {start.day}{EN_DASH}{end:%b} {end.day}"
 
 
-def _source_note(
-    source_errors: Sequence[str],
-    source_warnings: Sequence[str],
-) -> str:
-    """Return the shared source-coverage disclosure when listings may be missing."""
-
-    if source_warnings or source_errors:
-        return (
-            "Some feed requests failed or have unresolved coverage limits. "
-            "Use the official branch calendars to check for other events."
-        )
-    return ""
-
-
 def _calendar_placeholder_note(
     fallback_link_count: int,
     event_count: int,
@@ -741,8 +742,7 @@ def render_html(  # noqa: C901
     week_end: date,
     branches: Sequence[Branch],
     duration_minutes: int,
-    source_errors: Sequence[str],
-    source_warnings: Sequence[str],
+    show_source_note: bool,
     full_event_ids: frozenset[str],
     email_omitted_count: int = 0,
     rendered_cards: Mapping[tuple[Event, bool], str],
@@ -794,9 +794,9 @@ def render_html(  # noqa: C901
 
     branch_links = _branch_calendar_links_html(branches)
     source_note_parts: list[str] = []
-    if note := _source_note(source_errors, source_warnings):
+    if show_source_note:
         source_note_parts.append(
-            f'<p style="margin:8px 0 0;color:#b3261e">{html.escape(note)}</p>'
+            f'<p style="margin:8px 0 0;color:#b3261e">{html.escape(_SOURCE_NOTE)}</p>'
         )
     if email_omitted_count:
         source_note_parts.append(
@@ -897,7 +897,7 @@ html,body {{color-scheme:only light}}
       <tr><td class="email-footer" style="padding:18px 20px;background:#ffffff;border-radius:12px;color:#5f6368;font-size:13px;line-height:155%">
         {source_note}
         <strong style="color:#3c4043">Official branch calendars:</strong> {branch_links}
-        <p style="margin:8px 0 0">Local age rules were applied to fetched event data. Confirm eligibility, registration, and current times in the official listing.</p>
+        <p style="margin:8px 0 0">{html.escape(_ELIGIBILITY_DISCLAIMER)}</p>
         {calendar_note}
       </td></tr>
     </table>
@@ -915,8 +915,7 @@ def render_plain_text(
     week_end: date,
     branches: Sequence[Branch],
     duration_minutes: int,
-    source_errors: Sequence[str],
-    source_warnings: Sequence[str],
+    show_source_note: bool,
     email_omitted_count: int = 0,
 ) -> str:
     lines = [
@@ -976,8 +975,8 @@ def render_plain_text(
                 lines.append(f"Add to Google Calendar: {calendar_url}")
                 fallback_link_count += event.end_at is None
             lines.extend([f"Event details: {event_details_url(event)}", ""])
-    if source_note := _source_note(source_errors, source_warnings):
-        lines.append(source_note)
+    if show_source_note:
+        lines.append(_SOURCE_NOTE)
     if email_omitted_count:
         lines.extend(["", _email_omission_note(email_omitted_count)])
     lines.extend(["", "Official branch calendars:"])
@@ -987,13 +986,5 @@ def render_plain_text(
     )
     if calendar_note:
         lines.extend(["", calendar_note])
-    lines.extend(
-        [
-            "",
-            (
-                "Local age rules were applied to fetched event data. "
-                "Confirm eligibility, registration, and current times in the official listing."
-            ),
-        ]
-    )
+    lines.extend(["", _ELIGIBILITY_DISCLAIMER])
     return "\n".join(lines)

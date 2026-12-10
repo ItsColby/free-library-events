@@ -23,14 +23,20 @@ from .const import (
     DEFAULT_CALENDAR_DURATION,
     DEFAULT_FILTER_MODE,
     DEFAULT_SCAN_INTERVAL,
-    DEFAULT_WEBCAL_NAME,
     MAX_CALENDAR_DURATION,
     MAX_SCAN_INTERVAL,
     MAX_WEBCAL_NAME_LENGTH,
     MIN_CALENDAR_DURATION,
     MIN_SCAN_INTERVAL,
+    NAME,
 )
-from .model import BRANCHES, FILTER_MODES, Branch, normalize_child_name
+from .model import (
+    BRANCHES,
+    FILTER_MODE_FITS,
+    Branch,
+    normalize_child_name,
+    normalize_display_name,
+)
 
 
 def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -50,7 +56,7 @@ def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(birth_value, date)
             else date.fromisoformat(str(birth_value))
         )
-    except TypeError, ValueError:
+    except ValueError:
         raise ValueError("invalid_birth_date") from None
     if CONF_BRANCHES not in values:
         raise ValueError("branch_required")
@@ -88,21 +94,15 @@ def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
     )
     try:
         publish_webcal = cv.boolean(values.get(CONF_PUBLISH_WEBCAL, False))
-    except TypeError, ValueError, probatio.Invalid:
+    except probatio.Invalid:
         raise ValueError("invalid_config") from None
-    webcal_name = values.get(CONF_WEBCAL_NAME, DEFAULT_WEBCAL_NAME)
+    webcal_name = values.get(CONF_WEBCAL_NAME, NAME)
     if not isinstance(webcal_name, str):
         raise TypeError("invalid_webcal_name")
-    webcal_name = " ".join(webcal_name.split())
-    if (
-        not webcal_name
-        or len(webcal_name) > MAX_WEBCAL_NAME_LENGTH
-        or any(
-            ord(character) < 32 or ord(character) == 127 for character in webcal_name
-        )
-    ):
+    webcal_name = normalize_display_name(webcal_name, MAX_WEBCAL_NAME_LENGTH)
+    if not webcal_name:
         raise ValueError("invalid_webcal_name")
-    if filter_mode not in FILTER_MODES:
+    if filter_mode not in FILTER_MODE_FITS:
         raise ValueError("invalid_filter_mode")
     if not MIN_CALENDAR_DURATION <= calendar_duration <= MAX_CALENDAR_DURATION:
         raise ValueError("invalid_calendar_duration")

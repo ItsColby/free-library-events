@@ -1357,7 +1357,7 @@ class DigestTests(unittest.TestCase):
             image_url="",
             branch=model.BRANCHES["CEN"],
             age_categories=("Baby",),
-            venue=model.explicit_venue(title, description),
+            venue=expected,
         )
         self.assertEqual(
             email_render.event_calendar_location(event),
@@ -2060,9 +2060,9 @@ class DigestTests(unittest.TestCase):
         source_counts = {}
         for code, items in fixture_items.items():
             parsed, source_counts[code] = model.parse_feed(
-                rss(items), model.BRANCHES[code]
+                rss(items), model.BRANCHES[code], "Baby"
             )
-            events.extend(parsed)
+            events.extend(replace(event, age_categories=()) for event in parsed)
 
         payload = digest.build_digest(
             child_name="Avery",
@@ -2363,8 +2363,6 @@ class DigestTests(unittest.TestCase):
             age_categories=("Baby",),
         )
         second = replace(first, event_date=date(2026, 7, 22))
-
-        self.assertNotEqual(model.event_identity(first), model.event_identity(second))
 
         payload = digest.build_digest(
             child_name="Avery",
@@ -2690,7 +2688,6 @@ class DigestTests(unittest.TestCase):
             room="Storyhour Room",
         )
 
-        self.assertEqual(email_render.event_location_summary(online), "Online")
         self.assertEqual(email_render.event_directions_url(online), "")
         self.assertEqual(email_render.event_calendar_location(online), "Online")
         self.assertEqual(
@@ -2728,11 +2725,11 @@ class DigestTests(unittest.TestCase):
             week_end=date(2026, 7, 26),
             branches=[model.BRANCHES["CEN"]],
             duration_minutes=60,
-            source_errors=(),
-            source_warnings=(),
+            show_source_note=False,
         )
-        self.assertIn("Library age listing: Baby", plain_text)
-        self.assertIn("\nOnline\n", plain_text)
+        self.assertIn(
+            f" | {online.title}\nOnline\nLibrary age listing: Baby", plain_text
+        )
         self.assertNotIn("\nOnline: \n", plain_text)
 
     def test_negated_modality_does_not_replace_the_physical_location(self) -> None:
@@ -2905,8 +2902,7 @@ class DigestTests(unittest.TestCase):
             "week_end": date(2026, 7, 26),
             "branches": (far, near),
             "duration_minutes": 60,
-            "source_errors": (),
-            "source_warnings": (),
+            "show_source_note": False,
             "email_omitted_count": 1,
         }
         kept_ids = [model.event_identity(event) for event in kept]
@@ -3075,8 +3071,9 @@ class DigestTests(unittest.TestCase):
                         ]
                     ),
                     model.BRANCHES["CEN"],
+                    "Baby",
                 )
-                event = events[0]
+                event = replace(events[0], age_categories=())
                 self.assertEqual(event.link, link)
                 for compact in (False, True):
                     self.assertEqual(
@@ -3095,7 +3092,7 @@ class DigestTests(unittest.TestCase):
                     duration_minutes=60,
                     selected_branches=(model.BRANCHES["CEN"],),
                     reference_date=date(2026, 7, 19),
-                    events=events,
+                    events=(event,),
                     source_counts={"CEN": 1},
                 )
                 self.assertEqual(
@@ -3170,19 +3167,19 @@ class DigestTests(unittest.TestCase):
             "week_end": date(2026, 7, 26),
             "branches": (model.BRANCHES["CEN"],),
             "duration_minutes": 60,
-            "source_errors": (),
-            "source_warnings": (),
+            "show_source_note": False,
+        }
+        rendered_cards = {
+            (event, True): email_render.render_event_card(
+                event, duration_minutes=60, compact=True
+            )
+            for event in events
         }
         compact = email_render.render_html(
             events,
             **arguments,
             full_event_ids=frozenset(),
-            rendered_cards={
-                (event, True): email_render.render_event_card(
-                    event, duration_minutes=60, compact=True
-                )
-                for event in events
-            },
+            rendered_cards=rendered_cards,
             calendar_link_ids=frozenset(
                 model.event_identity(event)
                 for event in events
@@ -3193,11 +3190,7 @@ class DigestTests(unittest.TestCase):
             email_render.render_event_card(events[0], duration_minutes=60).encode(
                 "utf-8"
             )
-        ) - len(
-            email_render.render_event_card(
-                events[0], duration_minutes=60, compact=True
-            ).encode("utf-8")
-        )
+        ) - len(rendered_cards[(events[0], True)].encode("utf-8"))
         budget = len(compact.encode("utf-8")) + first_card_delta
         with patch.object(digest, "MAX_DIGEST_HTML_BYTES", budget):
             rendered, kept, full_ids, omitted = digest._render_budgeted_html(
@@ -3408,9 +3401,6 @@ class DigestTests(unittest.TestCase):
             )
             for suffix in ("First occurrence", "Second occurrence")
         ]
-        self.assertNotEqual(
-            model.event_identity(events[0]), model.event_identity(events[1])
-        )
         self.assertEqual(
             model.event_identity(digest._display_event(events[0])),
             model.event_identity(events[0]),

@@ -1,5 +1,3 @@
-title = "Free Library Events public-source rules"
-
 [extend]
 useDefault = true
 

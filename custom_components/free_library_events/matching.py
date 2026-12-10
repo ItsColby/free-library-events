@@ -13,6 +13,7 @@ from .model import (
     Event,
     FitRank,
     age_in_months,
+    event_is_active,
 )
 
 AGE_RANGE_RE = re.compile(
@@ -238,11 +239,13 @@ _GROUP_AUDIENCES = tuple(
 
 
 def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
-    """Classify an event using only deterministic published-text rules."""
+    """Classify age fit on the event date."""
 
     if event.event_date < birth_date:
         return "exclude"
-    text = f"{event.title} {event.description}".lower()
+    title_text = event.title.lower()
+    description_text = event.description.lower()
+    text = f"{title_text} {description_text}"
     child_months = age_in_months(birth_date, event.event_date)
     explicit = _explicit_age_fit(text, child_months)
     if explicit is not None:
@@ -254,8 +257,7 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
     ):
         return "best"
 
-    audience_text = f"{event.title}\n{event.description}".lower()
-    title_text = event.title.lower()
+    audience_text = f"{title_text}\n{description_text}"
     baby_audience = _BABY_AUDIENCE_RE.search(audience_text) or (
         _BABY_PROGRAM_TITLE.search(title_text)
     )
@@ -333,3 +335,11 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
 
 def include_fit(fit: FitRank, filter_mode: str) -> bool:
     return fit in FILTER_MODE_FITS[filter_mode]
+
+
+def event_matches(event: Event, birth_date: date, filter_mode: str) -> bool:
+    """Return whether an active event passes the configured age filter."""
+
+    return event_is_active(event) and include_fit(
+        classify_event(event, birth_date), filter_mode
+    )
