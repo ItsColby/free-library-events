@@ -324,14 +324,14 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
             source_layouts = stored_images.source_url_to_layout
             embedded_image_paths = stored_images.paths
         image_url_overrides = {
-            event_identity(event): render_urls.get(event.image_url, "")
+            event_identity(event): render_url
             for event in included_events
+            if (render_url := render_urls.get(event.image_url))
         }
         image_layout_overrides = {
-            event_identity(event): (
-                "hero" if source_layouts.get(event.image_url) == "hero" else "side"
-            )
+            event_identity(event): "hero"
             for event in included_events
+            if source_layouts.get(event.image_url) == "hero"
         }
     response = await hass.async_add_executor_job(
         partial(
