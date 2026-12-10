@@ -150,6 +150,7 @@ async def test_valid_empty_rss_retains_complete_coverage() -> None:
                 (429, True),
                 (500, True),
                 (503, True),
+                (522, True),
             )
         ),
     ),
