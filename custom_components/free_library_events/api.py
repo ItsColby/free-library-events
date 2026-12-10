@@ -22,7 +22,11 @@ RSS_ITEM_LIMIT = 10
 MAX_RSS_RESPONSE_BYTES = 256 * 1024
 MAX_RSS_REQUEST_CONCURRENCY = 8
 MAX_RSS_REDIRECTS = 2
-TRANSIENT_HTTP_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504})
+# 520-524: Cloudflare, which fronts the publisher, could not reach or hear
+# back from the origin server.
+TRANSIENT_HTTP_STATUSES = frozenset(
+    {408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524}
+)
 OFFICIAL_EVENT_TYPES = (
     "Arts and Crafts Programs",
     "Author Events",
