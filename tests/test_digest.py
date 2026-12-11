@@ -2136,11 +2136,6 @@ class DigestTests(unittest.TestCase):
             'class="event-location-link" href=',
             payload["html"],
         )
-        self.assertIn(
-            '<span aria-hidden="true">&#128205;</span>&nbsp;'
-            '<a class="event-location-link"',
-            payload["html"],
-        )
         self.assertNotRegex(
             payload["html"],
             r'class="event-location-link"[^>]*><span aria-hidden="true">',

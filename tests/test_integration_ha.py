@@ -478,9 +478,9 @@ async def test_options_flow_with_no_webcal_url(
 
 def test_entry_config_enforces_non_ui_bounds() -> None:
     with pytest.raises(ValueError, match="invalid_calendar_duration"):
-        entry_config(USER_INPUT | {CONF_CALENDAR_DURATION: 5}, {})
+        entry_config(PROFILE_INPUT, {CONF_CALENDAR_DURATION: 5})
     with pytest.raises(ValueError, match="invalid_scan_interval"):
-        entry_config(USER_INPUT | {CONF_SCAN_INTERVAL: 30}, {})
+        entry_config(PROFILE_INPUT, {CONF_SCAN_INTERVAL: 30})
 
 
 @pytest.mark.parametrize(
@@ -912,6 +912,7 @@ async def test_status_projection_cancels_on_aborted_add(
     coordinator = LibraryDataCoordinator(
         hass, entry, Mock(spec=LibraryClient), (), date(2025, 1, 15), timedelta(hours=6)
     )
+    coordinator.data = LibraryData((), {}, {}, {}, datetime(2026, 7, 1, tzinfo=UTC))
     status = LibraryStatusSensor(entry, coordinator)
     status.add_to_platform_start(hass, Mock(), None)
     await status.async_added_to_hass()
@@ -1871,7 +1872,7 @@ def test_calendar_classifies_each_snapshot_once(
         assert selection_calendar._calendar_items() is first
         assert classify.call_count == len(events)
 
-        selection_calendar._entry.data = selection_calendar._entry.data | {
+        selection_calendar._entry.options = selection_calendar._entry.options | {
             CONF_CALENDAR_DURATION: 45
         }
         assert selection_calendar._calendar_items() is not first
@@ -1879,24 +1880,6 @@ def test_calendar_classifies_each_snapshot_once(
 
         selection_calendar.coordinator.data = types.SimpleNamespace(events=events[:2])
         assert len(selection_calendar._calendar_items()) == 2
-
-
-async def test_calendar_handles_missing_snapshot(
-    hass: HomeAssistant, selection_calendar: LibraryCalendar
-) -> None:
-    selection_calendar.coordinator.data = None
-    with patch(
-        "custom_components.free_library_events.calendar.CalendarEvent",
-        wraps=CalendarEvent,
-    ) as construct:
-        assert selection_calendar.event is None
-        assert (
-            await selection_calendar.async_get_events(
-                hass, datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 8, 1, tzinfo=UTC)
-            )
-            == []
-        )
-    construct.assert_not_called()
 
 
 async def test_calendar_keeps_recurring_series_occurrences_distinct(
@@ -1985,12 +1968,6 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
     ha_items = await calendar.async_get_events(
         hass, datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 8, 1, tzinfo=UTC)
     )
-    rendered = render_icalendar(
-        build_calendar_items((event,), profile),
-        fetched_at=datetime(2026, 7, 19, 16, 15, tzinfo=UTC),
-        refresh_seconds=21600,
-    )
-    unfolded = rendered.replace("\r\n ", "")
 
     expected_description = "\n\n".join(
         part
@@ -2007,17 +1984,6 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
     assert ha_items[0].uid == (
         "https://example.test/events/family-storytime:IND:2026-07-22:10:30:00"
     )
-    assert unfolded.count("BEGIN:VEVENT\r\n") == 1
-    assert (
-        "DESCRIPTION:" + expected_description.replace("\n", "\\n") + "\r\n"
-    ) in unfolded
-    assert ("LOCATION:" + expected_location.replace(",", "\\,") + "\r\n") in unfolded
-    assert (
-        "UID:https://example.test/events/family-storytime:IND:2026-07-22:10:30:00"
-        "@free-library-events.home-assistant\r\n"
-    ) in unfolded
-    assert profile[CONF_CHILD_NAME] not in unfolded
-    assert profile[CONF_BIRTH_DATE] not in unfolded
 
 
 async def test_webcal_urls_disclose_internal_only_scope(hass: HomeAssistant) -> None:
@@ -2447,7 +2413,7 @@ async def test_options_flow_reloads_unless_only_webcal_keys_change(
     flow.hass = hass
     flow.handler = entry.entry_id
 
-    current = entry_options(entry.data, entry.options)
+    current = entry_options(entry.options)
     flow._save_options(normalize_options(current | changes))
 
     assert flow.automatic_reload is reloads

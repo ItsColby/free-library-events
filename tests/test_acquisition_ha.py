@@ -417,14 +417,16 @@ def _blocked_failure_coordinator(
 
 
 def _entry(overrides: dict[str, object] | None = None) -> MockConfigEntry:
+    profile = {
+        CONF_CHILD_NAME: "Avery",
+        CONF_BIRTH_DATE: "2025-01-15",
+        CONF_BRANCHES: ["SWK"],
+    }
+    overrides = overrides or {}
     return MockConfigEntry(
         domain=DOMAIN,
-        data={
-            CONF_CHILD_NAME: "Avery",
-            CONF_BIRTH_DATE: "2025-01-15",
-            CONF_BRANCHES: ["SWK"],
-            **(overrides or {}),
-        },
+        data={**profile, **{k: v for k, v in overrides.items() if k in profile}},
+        options={k: v for k, v in overrides.items() if k not in profile},
         version=1,
         minor_version=CONFIG_ENTRY_MINOR_VERSION,
     )

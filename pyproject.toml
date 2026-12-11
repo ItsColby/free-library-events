@@ -64,7 +64,6 @@ extend-select = [
 max-complexity = 12
 
 [tool.mypy]
-python_version = "3.14"
 strict = true
 files = ["custom_components/free_library_events"]
 

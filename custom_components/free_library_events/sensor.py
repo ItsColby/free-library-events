@@ -40,7 +40,7 @@ PARALLEL_UPDATES = 0
 class _StatusProjection:
     """Immutable state derived from one cached-data evaluation."""
 
-    state: str | None
+    state: str
     cached_events: int
     week_events: int
     last_refresh: str | None = None
@@ -111,7 +111,7 @@ def _next_projection_deadline(now: datetime, time_zone: tzinfo) -> datetime:
 
 
 def _build_status_projection(
-    data: LibraryData | None,
+    data: LibraryData,
     last_attempt: RefreshAttempt | None,
     last_update_success: bool,
     birth_date: date,
@@ -119,14 +119,6 @@ def _build_status_projection(
     evaluation_time: datetime,
 ) -> _StatusProjection:
     """Build one bounded status projection from cached coordinator data."""
-
-    if data is None:
-        return _StatusProjection(
-            state="error" if not last_update_success else None,
-            cached_events=0,
-            week_events=0,
-            last_attempt=last_attempt,
-        )
 
     week_start = current_week_start(evaluation_time.date())
     week_end = week_start + timedelta(days=6)
@@ -179,8 +171,6 @@ async def async_setup_entry(
     entry: LibraryConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the source-health status sensor."""
-
     async_add_entities([LibraryStatusSensor(entry, entry.runtime_data)])
 
 

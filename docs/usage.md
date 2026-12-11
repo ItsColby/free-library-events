@@ -173,7 +173,7 @@ The most useful attributes are `last_refresh` (the cached-data timestamp), `last
 
 After a complete failure, the native calendar becomes unavailable. **Status** reports the latest refresh outcome, and **Refresh events** remains available. The coverage flags and the digest's `source_warnings` and `source_errors` still describe the retained snapshot, so the flags can remain true. A subscription with a loaded entry or a digest with `force_refresh: false` can still use that cache. Check `last_refresh` before relying on it. `expedited_retry_scheduled` records whether the failed attempt scheduled an [expedited retry](architecture.md#recovery-retains-evidence-without-concealing-failure).
 
-For direct subscription troubleshooting, HTTP `404` means the token does not match an enabled, loaded entry; `503` means no cache is available for an otherwise valid entry; `304` means the conditional request found no change. Opening the URL successfully proves reachability from that client only.
+For direct subscription troubleshooting, HTTP `404` means the token does not match an enabled, loaded entry; `304` means the conditional request found no change. Opening the URL successfully proves reachability from that client only.
 
 If the problem persists, download the integration's diagnostics and report the Home Assistant version, integration version, relevant official event links, and reproduction steps in the [issue tracker](https://github.com/ItsColby/free-library-events/issues). Diagnostics redact the configured name, birth date, and calendar name, and omit the subscription token. Keep names, birth dates, subscription URLs, and private Home Assistant details out of the issue and any attachments.
 

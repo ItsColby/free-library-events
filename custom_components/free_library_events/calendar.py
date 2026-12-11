@@ -37,8 +37,6 @@ async def async_setup_entry(
     entry: LibraryConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the age-filtered calendar entity."""
-
     async_add_entities([LibraryCalendar(entry, entry.runtime_data)])
 
 
@@ -59,7 +57,7 @@ class LibraryCalendar(CoordinatorEntity[LibraryDataCoordinator], CalendarEntity)
     def _calendar_items(self) -> tuple[LibraryCalendarItem, ...]:
         data = self.coordinator.data
         config = entry_config(self._entry.data, self._entry.options)
-        return build_calendar_items(data.events if data is not None else (), config)
+        return build_calendar_items(data.events, config)
 
     @property
     def event(self) -> CalendarEvent | None:

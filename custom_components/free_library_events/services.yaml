@@ -1,12 +1,10 @@
 render_digest:
   fields:
     force_refresh:
-      required: false
       default: true
       selector:
         boolean:
     embed_images:
-      required: false
       default: false
       selector:
         boolean:

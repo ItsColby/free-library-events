@@ -21,8 +21,6 @@ async def async_setup_entry(
     entry: LibraryConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Set up the manual refresh button."""
-
     async_add_entities([LibraryRefreshButton(entry.runtime_data)])
 
 
