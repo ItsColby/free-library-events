@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import calendar
-import html
 import re
 import urllib.parse
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from html.parser import HTMLParser
 from typing import Literal
@@ -123,7 +122,80 @@ class DescriptionLink:
 
     label: str
     url: str
-    occurrence: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class DescriptionNode:
+    """One node in preorder, with an exclusive subtree end for containers."""
+
+    tag: str
+    value: str = ""
+    end: int = 0
+    link_label: str = ""
+
+    @property
+    def source_text(self) -> str:
+        return self.value if self.tag in {"text", "boundary", "br"} else ""
+
+
+@dataclass(frozen=True, slots=True)
+class Description:
+    """A frozen tree stored in preorder so deeply nested markup stays safe.
+
+    Boundary nodes retain source breaks even when recovery changes the containers.
+    """
+
+    nodes: tuple[DescriptionNode, ...] = ()
+    text: str = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "text", _description_text(self.source_text))
+
+    @property
+    def source_text(self) -> str:
+        return "".join(node.source_text for node in self.nodes)
+
+    @property
+    def links(self) -> tuple[DescriptionLink, ...]:
+        return tuple(
+            DescriptionLink(node.link_label, node.value)
+            for node in self.nodes
+            if node.link_label
+        )
+
+    @property
+    def node_count(self) -> int:
+        return sum(node.tag != "boundary" for node in self.nodes)
+
+    def prefix(self, length: int, suffix: str) -> Description:
+        """Keep a prefix measured in whitespace-collapsed characters."""
+
+        if not length:
+            return (
+                Description(
+                    (DescriptionNode("p", end=2), DescriptionNode("text", suffix))
+                )
+                if suffix
+                else Description()
+            )
+        end = 0
+        for word in re.finditer(r"\S+", self.source_text):
+            if length <= len(word[0]):
+                end = word.start() + length
+                break
+            length -= len(word[0]) + 1
+
+        for index, node in enumerate(self.nodes):
+            if node.source_text and end <= len(node.source_text):
+                stop = index + 1
+                prefix = [
+                    replace(ancestor, end=stop) if ancestor.end > stop else ancestor
+                    for ancestor in self.nodes[:index]
+                ]
+                prefix.append(replace(node, value=node.value[:end] + suffix))
+                return Description(tuple(prefix))
+            end -= len(node.source_text)
+        raise ValueError("Description prefix exceeds source text")
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,21 +205,24 @@ class Event:
     title: str
     event_date: date
     start_time: time
-    description: str
+    body: Description
     link: str
     image_url: str
     branch: Branch
     age_categories: tuple[str, ...] = ()
     end_at: datetime | None = None
-    description_links: tuple[DescriptionLink, ...] = ()
-    description_html: str = ""
+    related_links: tuple[DescriptionLink, ...] | None = None
     venue: str = ""
     room: str = ""
     modality: Literal["in_person", "online", "hybrid"] = "in_person"
-    image_layout: Literal["side", "hero"] = "side"
-    description_truncated: bool = False
-    weather_location_conditional: bool = False
-    display_highlights: tuple[tuple[str, str], ...] | None = None
+
+    @property
+    def description(self) -> str:
+        return self.body.text
+
+    @property
+    def links(self) -> tuple[DescriptionLink, ...]:
+        return self.body.links if self.related_links is None else self.related_links
 
     @property
     def starts_at(self) -> datetime:
@@ -208,103 +283,44 @@ def _safe_http_url(value: str, base_url: str = "") -> str:
     )
 
 
-class _HTMLTextExtractor(HTMLParser):
+class _DescriptionParser(HTMLParser):
     def __init__(self, base_url: str) -> None:
         super().__init__()
         self.base_url = base_url
-        self.parts: list[str] = []
-        self.links: list[DescriptionLink] = []
-        self._link_url = ""
-        self._link_parts: list[str] | None = None
+        self.nodes: list[DescriptionNode] = []
+        self._stack: list[tuple[str, str, int]] = []
         self._suppressed_depth = 0
+        self._link_start: int | None = None
+        self._link_occurrences: set[tuple[DescriptionLink, int]] = set()
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if self._suppressed_depth:
-            self._suppressed_depth += 1
+    def _record_link(self) -> None:
+        # Publish a link only at a source end tag, even if markup recovery
+        # already closed its rendered anchor.
+        start = self._link_start
+        self._link_start = None
+        if start is None:
             return
-        if tag in {"script", "style"}:
-            self._suppressed_depth = 1
+        parts = (node.value for node in self.nodes[start + 1 :] if node.tag == "text")
+        label = " ".join(" ".join(parts).split())
+        if not label:
             return
-        if tag == "br":
-            self.parts.append("\n")
-        elif tag in {"p", "li", "div"}:
-            self.parts.append("\n\n")
-        if tag == "a":
-            self._link_url = _safe_http_url(
-                dict(attrs).get("href") or "", self.base_url
-            )
-            self._link_parts = []
-
-    def handle_endtag(self, tag: str) -> None:
-        if self._suppressed_depth:
-            self._suppressed_depth -= 1
-            return
-        if tag in {"p", "li", "div"}:
-            self.parts.append("\n\n")
-        if tag == "a" and self._link_parts is not None:
-            label = " ".join(" ".join(self._link_parts).split())
-            if self._link_url and label:
-                occurrence = max(self.text().count(label) - 1, 0)
-                link = DescriptionLink(label, self._link_url, occurrence)
-                if link not in self.links:
-                    self.links.append(link)
-            self._link_url = ""
-            self._link_parts = None
-
-    def handle_data(self, data: str) -> None:
-        if self._suppressed_depth:
-            return
-        self.parts.append(data)
-        if self._link_parts is not None:
-            self._link_parts.append(data)
-
-    def text(self) -> str:
-        lines = [" ".join(line.split()) for line in "".join(self.parts).splitlines()]
-        normalized: list[str] = []
-        pending_paragraph = False
-        for line in lines:
-            if line:
-                if pending_paragraph and normalized:
-                    normalized.append("")
-                normalized.append(line)
-                pending_paragraph = False
-            elif normalized:
-                pending_paragraph = True
-        return "\n".join(normalized)
-
-
-class HTMLDescriptionSanitizer(HTMLParser):
-    """Preserve safe publisher emphasis and structure for email rendering."""
-
-    _PARAGRAPH = (
-        '<p class="event-description-paragraph" '
-        'style="margin:0 0 12px;color:#3c4043;font-size:15px;line-height:160%">'
-    )
-    _LIST = (
-        ' class="event-description-list" '
-        'style="margin:0 0 12px;padding-left:22px;color:#3c4043;'
-        'font-size:15px;line-height:160%"'
-    )
-    _ITEM = ' style="margin:0 0 5px"'
-    _LINK_STYLE = (
-        'style="color:#174ea6;text-decoration:underline;'
-        'text-decoration-color:#a8c7fa;text-underline-offset:3px"'
-    )
-
-    def __init__(self, base_url: str) -> None:
-        super().__init__()
-        self.base_url = base_url
-        self.parts: list[str] = []
-        self._stack: list[tuple[str, str]] = []
-        self._suppressed_depth = 0
+        anchor = self.nodes[start]
+        link = DescriptionLink(label, anchor.value)
+        # Identical labels that span separate HTML text runs can still
+        # represent the same occurrence in the normalized description.
+        text = _description_text("".join(node.source_text for node in self.nodes))
+        occurrence = (link, max(text.count(label) - 1, 0))
+        if occurrence not in self._link_occurrences:
+            self._link_occurrences.add(occurrence)
+            self.nodes[start] = replace(anchor, link_label=label)
 
     def _close_from(self, index: int) -> None:
-        for _source_tag, output_tag in reversed(self._stack[index:]):
-            self.parts.append(f"</{output_tag}>")
+        for _source, _tag, start in self._stack[index:]:
+            self.nodes[start] = replace(self.nodes[start], end=len(self.nodes))
         del self._stack[index:]
 
     def _last_stack_index(
-        self, matches: Callable[[tuple[str, str]], bool], *, after: int = -1
+        self, matches: Callable[[tuple[str, str, int]], bool], *, after: int = -1
     ) -> int:
         """Return the innermost matching open element above ``after``, or -1."""
         return next(
@@ -321,15 +337,21 @@ class HTMLDescriptionSanitizer(HTMLParser):
         if matching_index >= 0:
             self._close_from(matching_index)
 
+    def _open(self, source_tag: str, tag: str, value: str = "") -> None:
+        self._stack.append((source_tag, tag, len(self.nodes)))
+        self.nodes.append(DescriptionNode(tag, value))
+
     def _ensure_text_container(self) -> None:
-        if any(output_tag in {"p", "li"} for _source, output_tag in self._stack):
+        if any(
+            output_tag in {"p", "li"} for _source, output_tag, _index in self._stack
+        ):
             return
-        if any(output_tag in {"ul", "ol"} for _source, output_tag in self._stack):
-            self.parts.append(f"<li{self._ITEM}>")
-            self._stack.append(("__implicit_list_item__", "li"))
+        if any(
+            output_tag in {"ul", "ol"} for _source, output_tag, _index in self._stack
+        ):
+            self._open("__implicit_list_item__", "li")
             return
-        self.parts.append(self._PARAGRAPH)
-        self._stack.append(("__implicit_paragraph__", "p"))
+        self._open("__implicit_paragraph__", "p")
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:  # noqa: C901
         if self._suppressed_depth:
@@ -338,28 +360,27 @@ class HTMLDescriptionSanitizer(HTMLParser):
         if tag in {"script", "style"}:
             self._suppressed_depth = 1
             return
+        if tag in {"p", "li", "div"}:
+            self.nodes.append(DescriptionNode("boundary", "\n\n"))
         if tag == "br":
             self._ensure_text_container()
-            self.parts.append("<br>")
+            self.nodes.append(DescriptionNode("br", "\n"))
             return
 
         output_tag = ""
+        href = ""
         if tag in {"p", "div"}:
             self._close_open_paragraph()
             output_tag = "p"
-            self.parts.append(self._PARAGRAPH)
         elif tag in {"strong", "b"}:
             self._ensure_text_container()
             output_tag = "strong"
-            self.parts.append("<strong>")
         elif tag in {"em", "i"}:
             self._ensure_text_container()
             output_tag = "em"
-            self.parts.append("<em>")
         elif tag in {"ul", "ol"}:
             self._close_open_paragraph()
             output_tag = tag
-            self.parts.append(f"<{tag}{self._LIST}>")
         elif tag == "li":
             self._close_open_paragraph()
             list_index = self._last_stack_index(lambda entry: entry[1] in {"ul", "ol"})
@@ -369,20 +390,17 @@ class HTMLDescriptionSanitizer(HTMLParser):
             if open_item_index >= 0:
                 self._close_from(open_item_index)
             if list_index < 0:
-                self.parts.append(f"<ul{self._LIST}>")
-                self._stack.append(("__implicit_list__", "ul"))
+                self._open("__implicit_list__", "ul")
             output_tag = "li"
-            self.parts.append(f"<li{self._ITEM}>")
         elif tag == "a":
             href = _safe_http_url(dict(attrs).get("href") or "", self.base_url)
+            self._link_start = None
             if href:
                 self._ensure_text_container()
+                self._link_start = len(self.nodes)
                 output_tag = "a"
-                self.parts.append(
-                    f'<a href="{html.escape(href, quote=True)}" {self._LINK_STYLE}>'
-                )
         if output_tag:
-            self._stack.append((tag, output_tag))
+            self._open(tag, output_tag, href)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self.handle_starttag(tag, attrs)
@@ -393,6 +411,10 @@ class HTMLDescriptionSanitizer(HTMLParser):
         if self._suppressed_depth:
             self._suppressed_depth -= 1
             return
+        if tag == "a":
+            self._record_link()
+        if tag in {"p", "li", "div"}:
+            self.nodes.append(DescriptionNode("boundary", "\n\n"))
         if tag in {"p", "div"}:
             self._close_open_paragraph()
             return
@@ -405,13 +427,14 @@ class HTMLDescriptionSanitizer(HTMLParser):
         if self._suppressed_depth:
             return
         if not data.strip() and not self._stack:
+            self.nodes.append(DescriptionNode("boundary", data))
             return
         self._ensure_text_container()
-        self.parts.append(html.escape(data))
+        self.nodes.append(DescriptionNode("text", data))
 
-    def rendered_html(self) -> str:
+    def description(self) -> Description:
         self._close_from(0)
-        return "".join(self.parts)
+        return Description(tuple(self.nodes))
 
 
 def current_week_start(reference_date: date) -> date:
@@ -654,41 +677,52 @@ def _repair_bare_numeric_entities(value: str) -> str:
     return re.sub(r"(?<!&)#(\d{2,6});", replace, value)
 
 
-def _description_data(
-    raw_html: str,
-    trailer: str,
-    base_url: str = "",
-) -> tuple[str, tuple[DescriptionLink, ...], str]:
-    """Extract plain text, safe links, and sanitized email markup."""
+def _description_text(source_text: str) -> str:
+    normalized: list[str] = []
+    pending_paragraph = False
+    for raw_line in source_text.splitlines():
+        line = " ".join(raw_line.split())
+        if line:
+            if pending_paragraph and normalized:
+                normalized.append("")
+            normalized.append(line)
+            pending_paragraph = False
+        elif normalized:
+            pending_paragraph = True
+    return "\n".join(normalized)
 
-    repaired_html = _repair_bare_numeric_entities(raw_html)
-    extractor = _HTMLTextExtractor(base_url)
-    extractor.feed(repaired_html)
-    extractor.close()
-    description = html.unescape(extractor.text()).strip()
 
-    sanitizer = HTMLDescriptionSanitizer(base_url)
-    sanitizer.feed(repaired_html)
-    sanitizer.close()
-    value = sanitizer.rendered_html()
-    if trailer:
-        if description.endswith(trailer):
-            description = description[: -len(trailer)].rstrip()
-        escaped_trailer = html.escape(trailer)
-        trailer_index = value.rfind(escaped_trailer)
-        if trailer_index >= 0 and re.fullmatch(
-            r"(?:\s|</?(?:p|strong|em|ul|ol|li|a)(?:\s[^>]*)?>|<br>)*",
-            value[trailer_index + len(escaped_trailer) :],
-        ):
-            value = (
-                value[:trailer_index] + value[trailer_index + len(escaped_trailer) :]
+def parse_description(
+    raw_html: str, trailer: str = "", base_url: str = ""
+) -> Description:
+    """Build the safe description tree and remove the publisher's date trailer."""
+
+    parser = _DescriptionParser(base_url)
+    parser.feed(_repair_bare_numeric_entities(raw_html))
+    parser.close()
+    body = parser.description()
+    if not trailer or not body.text.endswith(trailer):
+        return body
+
+    suffix = r"\s+".join(re.escape(word) for word in trailer.split())
+    match = re.search(suffix + r"(?=\s*\Z)", body.source_text)
+    assert match is not None
+    offset = 0
+    nodes = []
+    for node in body.nodes:
+        start = offset
+        offset += len(node.source_text)
+        if node.tag == "text" and start < match.end() and offset > match.start():
+            nodes.append(
+                replace(
+                    node,
+                    value=node.value[: max(0, match.start() - start)]
+                    + node.value[match.end() - start :],
+                )
             )
-    rendered = re.sub(
-        r'<p class="event-description-paragraph"[^>]*>\s*</p>',
-        "",
-        value,
-    ).strip()
-    return description, tuple(extractor.links), rendered
+        else:
+            nodes.append(node)
+    return Description(tuple(nodes))
 
 
 _VENUE_SUFFIX = (
@@ -844,16 +878,17 @@ def parse_feed(
             item.findtext("guid", default="")
         )
         trailer = f"{start_date_text}, {start_time_text} - {branch.name}"
-        description, description_links, description_html = _description_data(
+        body = parse_description(
             item.findtext("description", default=""),
             trailer,
             link or branch.calendar_url,
         )
+        description = body.text
         title = clean_title(item.findtext("title", default=""), branch)
         if (
             len(title) > MAX_EVENT_TITLE_LENGTH
             or len(description) > MAX_EVENT_DESCRIPTION_LENGTH
-            or len(description_links) > MAX_DESCRIPTION_LINKS
+            or len(body.links) > MAX_DESCRIPTION_LINKS
         ):
             continue
         events.append(
@@ -861,7 +896,7 @@ def parse_feed(
                 title=title,
                 event_date=event_date,
                 start_time=start_time,
-                description=description,
+                body=body,
                 link=link,
                 image_url=clean_image_url(
                     item.findtext("eventimage", default=""), branch.rss_url
@@ -869,8 +904,6 @@ def parse_feed(
                 branch=branch,
                 age_categories=(age_category,),
                 end_at=explicit_end_at(event_date, start_time, description),
-                description_links=description_links,
-                description_html=description_html,
                 venue=explicit_venue(title, description),
                 room=explicit_room(description),
                 modality=event_modality(title, description),
@@ -939,25 +972,19 @@ def merge_events(events: Sequence[Event]) -> list[Event]:
                     ),
                 )
             )
-            description_links = tuple(
-                dict.fromkeys((*existing.description_links, *event.description_links))
-            )
-            richer_description_event = max(
-                (existing, event),
-                key=lambda candidate: (
-                    len(candidate.description),
-                    bool(candidate.description_html),
-                    len(candidate.description_html),
-                ),
+            links = tuple(dict.fromkeys((*existing.links, *event.links)))
+            body = max(
+                (existing.body, event.body),
+                key=lambda candidate: (len(candidate.text), candidate.node_count),
             )
             merged[key] = replace(
                 existing,
-                description=richer_description_event.description,
+                body=body,
                 image_url=existing.image_url or event.image_url,
                 age_categories=age_categories,
                 end_at=existing.end_at or event.end_at,
-                description_links=description_links,
-                description_html=richer_description_event.description_html,
+                # None keeps the canonical form when the body already holds every link.
+                related_links=None if links == body.links else links,
                 venue=existing.venue or event.venue,
                 room=existing.room or event.room,
             )
@@ -980,7 +1007,7 @@ def event_merge_priority(event: Event) -> tuple[bool, int, int, int, int, str]:
     return (
         event_is_active(event),
         -len(event.description),
-        -len(event.description_html),
+        -event.body.node_count,
         -int(bool(event.image_url)),
         -int(event.end_at is not None),
         stable_fields,

@@ -6,16 +6,19 @@ import html
 import re
 import urllib.parse
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from itertools import groupby
+from typing import Literal
 
 from .model import (
     AGE_CATEGORY_ORDER,
     EN_DASH,
     TIMEZONE,
     Branch,
+    Description,
+    DescriptionNode,
     Event,
-    HTMLDescriptionSanitizer,
     event_calendar_span,
     event_identity,
     format_age,
@@ -39,6 +42,17 @@ _ELIGIBILITY_DISCLAIMER = (
     "Local age rules were applied to fetched event data. "
     "Confirm eligibility, registration, and current times in the official listing."
 )
+
+
+type CardImage = tuple[str, Literal["side", "hero"]]
+
+
+@dataclass(frozen=True)
+class DigestCard:
+    event: Event
+    excerpt: Description
+    truncated: bool
+    image: CardImage | None
 
 
 def icon_for(event: Event) -> str:
@@ -89,8 +103,6 @@ def event_location_note(event: Event) -> str:
 
     if event.modality == "online":
         return ""
-    if event.weather_location_conditional:
-        return f"{_CONDITIONAL_LOCATION_DETAILS} before traveling."
     for clause in re.split(
         r"[.!;\n]+|\b(?:but|however)\b",
         f"{event.title}\n{event.description}",
@@ -175,9 +187,7 @@ def event_calendar_location(event: Event) -> str:
 def related_link_lines(event: Event) -> list[str]:
     """Format related links from the RSS description as plain text."""
 
-    unique_links = dict.fromkeys(
-        (link.label, link.url) for link in event.description_links
-    )
+    unique_links = dict.fromkeys((link.label, link.url) for link in event.links)
     return [f"Related: {label}: {url}" for label, url in unique_links]
 
 
@@ -287,54 +297,73 @@ def clip_text(value: str, maximum: int) -> tuple[str, bool]:
     return clipped + "\N{HORIZONTAL ELLIPSIS}", True
 
 
-def _description_html(event: Event) -> str:
-    """Render normalized text while restoring only validated source links."""
+def clip(description: Description, maximum: int) -> tuple[Description, bool]:
+    """Clip a description at the same word boundary as its plain-text excerpt."""
+
+    excerpt, truncated = clip_text(description.text, maximum)
+    if not truncated:
+        return description, False
+    return description.prefix(max(0, len(excerpt) - 1), excerpt[-1:]), True
+
+
+_PARAGRAPH = (
+    '<p class="event-description-paragraph" '
+    'style="margin:0 0 12px;color:#3c4043;font-size:15px;line-height:160%">'
+)
+_LIST = (
+    ' class="event-description-list" '
+    'style="margin:0 0 12px;padding-left:22px;color:#3c4043;'
+    'font-size:15px;line-height:160%"'
+)
+_ITEM = ' style="margin:0 0 5px"'
+_LINK_STYLE = (
+    'style="color:#174ea6;text-decoration:underline;'
+    'text-decoration-color:#a8c7fa;text-underline-offset:3px"'
+)
+
+
+def render_description(description: Description) -> str:
+    """Serialize the safe tree with the email's description styles."""
 
     parts: list[str] = []
-    cursor = 0
-    for link in event.description_links:
-        start = -1
-        search_from = 0
-        for _ in range(link.occurrence + 1):
-            start = event.description.find(link.label, search_from)
-            if start < 0:
-                break
-            search_from = start + len(link.label)
-        if start < cursor:
+    stack: list[tuple[str, int]] = []
+    index = 0
+    while index < len(description.nodes):
+        while stack and stack[-1][1] == index:
+            tag, _ = stack.pop()
+            parts.append(f"</{tag}>")
+        node = description.nodes[index]
+        index += 1
+        if node.tag == "boundary":
             continue
-        parts.append(html.escape(event.description[cursor:start]))
-        label = html.escape(link.label)
-        anchor = (
-            f'<a href="{html.escape(link.url, quote=True)}" '
-            f"{HTMLDescriptionSanitizer._LINK_STYLE}>"
-            f"{label}</a>"
-        )
-        parts.append(anchor)
-        cursor = start + len(link.label)
-    parts.append(html.escape(event.description[cursor:]))
+        if node.tag == "text":
+            parts.append(html.escape(node.value))
+            continue
+        if node.tag == "br":
+            parts.append("<br>")
+            continue
+        if node.tag == "p" and all(
+            child.tag == "boundary" or (child.tag == "text" and not child.value.strip())
+            for child in description.nodes[index : node.end]
+        ):
+            index = node.end
+            continue
+        parts.append(_description_open_tag(node))
+        stack.append((node.tag, node.end))
+    parts.extend(f"</{tag}>" for tag, _ in reversed(stack))
     return "".join(parts)
 
 
-def _description_paragraphs_html(event: Event) -> str:
-    """Render sanitized rich HTML, with a plain-text fallback when no sanitized rich HTML is available (truncated or HTML-less descriptions)."""
-
-    if event.description_html:
-        return event.description_html
-
-    description = _description_html(event).strip()
-    if not description:
-        return ""
-
-    paragraphs = re.split(r"\n{2,}", description)
-    rendered: list[str] = []
-    for index, paragraph in enumerate(paragraphs):
-        margin = "0" if index == len(paragraphs) - 1 else "0 0 12px"
-        rendered.append(
-            '<p class="event-description-paragraph" '
-            f'style="margin:{margin};color:#3c4043;font-size:15px;line-height:160%">'
-            f"{paragraph.replace(chr(10), '<br>')}</p>"
-        )
-    return "".join(rendered)
+def _description_open_tag(node: DescriptionNode) -> str:
+    if node.tag == "p":
+        return _PARAGRAPH
+    if node.tag in {"ul", "ol"}:
+        return f"<{node.tag}{_LIST}>"
+    if node.tag == "li":
+        return f"<li{_ITEM}>"
+    if node.tag == "a":
+        return f'<a href="{html.escape(node.value, quote=True)}" {_LINK_STYLE}>'
+    return f"<{node.tag}>"
 
 
 def _logistics_chip_specs(
@@ -390,9 +419,6 @@ def _logistics_chip_specs(
 
 def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
     """Return bounded, prioritized highlights provable from publisher wording."""
-
-    if event.display_highlights is not None:
-        return event.display_highlights
 
     topic_chips: list[tuple[str, str]] = []
     action_chips: list[tuple[str, str]] = []
@@ -641,11 +667,12 @@ def _email_omission_note(omitted_count: int) -> str:
 
 
 def render_event_card(
-    event: Event,
+    card: DigestCard,
     *,
     duration_minutes: int,
     compact: bool = False,
 ) -> str:
+    event = card.event
     event_url = html.escape(event_details_url(event), quote=True)
     display_title = bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH)
     calendar_url = google_calendar_url(event, duration_minutes, compact=compact)
@@ -675,8 +702,9 @@ def render_event_card(
     </table>
     """
     event_image = ""
-    if event.image_url:
-        hero = event.image_layout == "hero"
+    if card.image:
+        src, image_layout = card.image
+        hero = image_layout == "hero"
         layout = "hero" if hero else "poster"
         width = EMAIL_CONTENT_WIDTH if hero else EMAIL_POSTER_IMAGE_WIDTH
         alignment = "" if hero else ' align="center"'
@@ -688,7 +716,7 @@ def render_event_card(
             f'<a href="{event_url}" style="display:block;width:100%;'
             'text-decoration:none">'
             f'<img width="{width}"{alignment} '
-            f'src="{html.escape(event.image_url, quote=True)}" '
+            f'src="{html.escape(src, quote=True)}" '
             'alt="View official event details for '
             f'{html.escape(display_title, quote=True)}" '
             f'style="display:block;width:100%;max-width:{max_width};'
@@ -696,7 +724,7 @@ def render_event_card(
             "</a></td></tr>"
         )
     shortened_note = ""
-    if event.description_truncated:
+    if card.truncated:
         shortened_note = (
             f'<p style="margin:8px 0 0;color:#5f6368;font-size:13px;line-height:150%">'
             f'Description excerpt. <a href="{event_url}" '
@@ -705,7 +733,7 @@ def render_event_card(
     body = f"""
       <tr>
       <td class="event-body-cell" colspan="2" style="padding:16px 20px 18px;border-top:1px solid #eef1f5;overflow-wrap:anywhere;word-break:break-word">
-        <div>{_description_paragraphs_html(event)}</div>
+        <div>{render_description(card.excerpt)}</div>
         {shortened_note}
         {_button("Add to Google Calendar", calendar_url) if calendar_url else ""}
       </td>
@@ -734,7 +762,7 @@ def render_event_card(
 
 
 def render_html(  # noqa: C901
-    events: Sequence[Event],
+    cards: Sequence[DigestCard],
     *,
     child_name: str,
     birth_date: date,
@@ -745,14 +773,14 @@ def render_html(  # noqa: C901
     show_source_note: bool,
     full_event_ids: frozenset[str],
     email_omitted_count: int = 0,
-    rendered_cards: Mapping[tuple[Event, bool], str],
+    rendered_cards: Mapping[tuple[str, bool], str],
     calendar_link_ids: frozenset[str],
 ) -> str:
     day_sections: list[str] = []
-    for event_date, day_items in groupby(events, key=lambda event: event.event_date):
+    for event_date, day_items in groupby(cards, key=lambda card: card.event.event_date):
         day_cards = "".join(
-            rendered_cards[(event, event_identity(event) not in full_event_ids)]
-            for event in day_items
+            rendered_cards[(identity, identity not in full_event_ids)]
+            for identity in (event_identity(card.event) for card in day_items)
         )
         day_sections.append(
             f"""
@@ -766,6 +794,7 @@ def render_html(  # noqa: C901
             """
         )
 
+    events = [card.event for card in cards]
     event_branch_count = len({event.branch.code for event in events})
     library_noun = "library" if event_branch_count == 1 else "libraries"
     if day_sections:
@@ -825,8 +854,8 @@ def render_html(  # noqa: C901
             event_day_range += f"{EN_DASH}{last_event_date:%A}"
         preheader_features = []
         if any(
-            event.image_url and event_identity(event) in full_event_ids
-            for event in events
+            card.image and event_identity(card.event) in full_event_ids
+            for card in cards
         ):
             preheader_features.append("photos")
         if any(event.age_categories for event in events):
@@ -907,7 +936,7 @@ html,body {{color-scheme:only light}}
 
 
 def render_plain_text(
-    events: Sequence[Event],
+    cards: Sequence[DigestCard],
     *,
     child_name: str,
     birth_date: date,
@@ -928,7 +957,7 @@ def render_plain_text(
         ),
         "",
     ]
-    if not events:
+    if not cards:
         lines.extend(
             [
                 "No events matched the fetched data and current settings for this week.",
@@ -936,9 +965,10 @@ def render_plain_text(
             ]
         )
     fallback_link_count = 0
-    for event_date, day_items in groupby(events, key=lambda event: event.event_date):
+    for event_date, day_items in groupby(cards, key=lambda card: card.event.event_date):
         lines.extend([f"{event_date:%A, %B} {event_date.day}".upper(), ""])
-        for event in day_items:
+        for card in day_items:
+            event = card.event
             chip_labels = [label for _kind, label in event_chip_specs(event)]
             age_categories = event_age_categories(event)
             directions = event_directions_url(event)
@@ -964,12 +994,12 @@ def render_plain_text(
                     ),
                     *([f"Highlights: {', '.join(chip_labels)}"] if chip_labels else []),
                     "",
-                    event.description,
+                    " ".join(card.excerpt.text.split()),
                     "",
                     *related_link_lines(event),
                 ]
             )
-            if event.description_links:
+            if event.links:
                 lines.append("")
             if calendar_url := google_calendar_url(event, duration_minutes):
                 lines.append(f"Add to Google Calendar: {calendar_url}")
@@ -982,7 +1012,7 @@ def render_plain_text(
     lines.extend(["", "Official branch calendars:"])
     lines.extend(f"- {branch.name}: {branch.calendar_url}" for branch in branches)
     calendar_note = _calendar_placeholder_note(
-        fallback_link_count, len(events), duration_minutes
+        fallback_link_count, len(cards), duration_minutes
     )
     if calendar_note:
         lines.extend(["", calendar_note])

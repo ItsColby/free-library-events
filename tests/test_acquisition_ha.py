@@ -6,7 +6,7 @@ import asyncio
 import ssl
 import types
 from dataclasses import replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
 
@@ -15,7 +15,6 @@ import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
-from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.free_library_events.api import (
     MAX_RSS_REQUEST_CONCURRENCY,
@@ -39,12 +38,9 @@ from custom_components.free_library_events.api import (
 from custom_components.free_library_events.const import (
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
-    CONF_CHILD_NAME,
     CONF_PUBLISH_WEBCAL,
     CONF_WEBCAL_NAME,
     CONF_WEBCAL_TOKEN,
-    CONFIG_ENTRY_MINOR_VERSION,
-    DOMAIN,
 )
 from custom_components.free_library_events.coordinator import (
     MAX_TYPE_EXPANSIONS_PER_REFRESH,
@@ -59,9 +55,17 @@ from custom_components.free_library_events.coordinator import (
 from custom_components.free_library_events.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.free_library_events.model import BRANCHES, Branch, Event
+from custom_components.free_library_events.model import BRANCHES, Branch
 from custom_components.free_library_events.sensor import _build_status_projection
+from tests.conftest import (
+    PROFILE_INPUT,
+    make_config_entry,
+    make_coordinator,
+    make_event,
+)
 from tests.feed_support import parsed_feed
+
+ACQUISITION_PROFILE = PROFILE_INPUT | {CONF_BRANCHES: ["SWK"]}
 
 LOCAL_TIME_ZONE = ZoneInfo("America/New_York")
 _CAPPED_FEED = BranchFeed(
@@ -71,7 +75,7 @@ _CAPPED_FEED = BranchFeed(
     last_event_date=date(2026, 7, 24),
     ordered=True,
 )
-_BASE_EVENT = Event(
+_BASE_EVENT = make_event(
     title="Base event",
     event_date=date(2026, 7, 24),
     start_time=time(10, 0),
@@ -175,7 +179,7 @@ async def test_client_classifies_request_failures_and_sanitizes_errors(
 async def test_setup_failure_leaves_retry_scheduling_with_core(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry(data=ACQUISITION_PROFILE)
     entry.add_to_hass(hass)
 
     with patch(
@@ -198,19 +202,12 @@ async def test_setup_failure_leaves_retry_scheduling_with_core(
 async def test_first_nonretryable_failure_consumes_streak_retry_opportunity(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry(data=ACQUISITION_PROFILE)
     client = Mock(spec=LibraryClient)
     client.async_fetch_feed = AsyncMock(
         side_effect=LibraryApiError(SOURCE_ERROR_RESPONSE_TOO_LARGE)
     )
-    coordinator = LibraryDataCoordinator(
-        hass,
-        entry,
-        client,
-        (BRANCHES["SWK"],),
-        date(2025, 1, 15),
-        timedelta(hours=6),
-    )
+    coordinator = make_coordinator(hass, entry, client)
 
     with pytest.raises(UpdateFailed) as first_failure:
         await coordinator._async_update_data()
@@ -245,16 +242,16 @@ async def test_first_nonretryable_failure_consumes_streak_retry_opportunity(
 
 
 @pytest.mark.parametrize(
-    "invalid_values",
+    ("data", "options"),
     (
-        {CONF_BIRTH_DATE: "synthetic private invalid date"},
-        {CONF_WEBCAL_NAME: None},
+        (ACQUISITION_PROFILE | {CONF_BIRTH_DATE: "synthetic private invalid date"}, {}),
+        (ACQUISITION_PROFILE, {CONF_WEBCAL_NAME: None}),
     ),
 )
 async def test_diagnostics_remain_available_for_invalid_stored_configuration(
-    hass: HomeAssistant, invalid_values: dict[str, object]
+    hass: HomeAssistant, data: dict[str, object], options: dict[str, object]
 ) -> None:
-    entry = _entry(invalid_values)
+    entry = make_config_entry(data=data, options=options)
 
     result = await async_get_config_entry_diagnostics(hass, entry)
 
@@ -269,12 +266,13 @@ async def test_diagnostics_remain_available_for_invalid_stored_configuration(
 async def test_diagnostics_redact_private_calendar_names(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry(
-        {
+    entry = make_config_entry(
+        data=ACQUISITION_PROFILE,
+        options={
             CONF_WEBCAL_NAME: "Avery's private library calendar",
             CONF_PUBLISH_WEBCAL: True,
             CONF_WEBCAL_TOKEN: "synthetic-private-capability-token",
-        }
+        },
     )
 
     result = await async_get_config_entry_diagnostics(hass, entry)
@@ -406,30 +404,7 @@ def _blocked_failure_coordinator(
 
     client = Mock(spec=LibraryClient)
     client.async_fetch_feed = AsyncMock(side_effect=fetch_feed)
-    return LibraryDataCoordinator(
-        hass,
-        _entry(),
-        client,
-        (BRANCHES["SWK"],),
-        date(2025, 1, 15),
-        timedelta(hours=6),
-    )
-
-
-def _entry(overrides: dict[str, object] | None = None) -> MockConfigEntry:
-    profile = {
-        CONF_CHILD_NAME: "Avery",
-        CONF_BIRTH_DATE: "2025-01-15",
-        CONF_BRANCHES: ["SWK"],
-    }
-    overrides = overrides or {}
-    return MockConfigEntry(
-        domain=DOMAIN,
-        data={**profile, **{k: v for k, v in overrides.items() if k in profile}},
-        options={k: v for k, v in overrides.items() if k not in profile},
-        version=1,
-        minor_version=CONFIG_ENTRY_MINOR_VERSION,
-    )
+    return make_coordinator(hass, make_config_entry(data=ACQUISITION_PROFILE), client)
 
 
 @pytest.mark.parametrize(
@@ -472,7 +447,7 @@ async def test_client_expands_only_an_unresolved_capped_feed() -> None:
         )
         for index in range(10)
     )
-    recovered_event = replace(
+    recovered_event = make_event(
         _BASE_EVENT,
         title="Recovered event",
         event_date=date(2026, 7, 25),
@@ -762,7 +737,7 @@ async def test_type_expansion_evidence_is_bounded_in_state_and_complete_in_diagn
     )
     assert equivalent == projection
 
-    entry = _entry()
+    entry = make_config_entry(data=ACQUISITION_PROFILE)
     entry.runtime_data = types.SimpleNamespace(
         data=replace(
             snapshot,
@@ -909,8 +884,12 @@ def _capped_expansion_coordinator(
 ) -> tuple[LibraryDataCoordinator, AsyncMock]:
     client = Mock(spec=LibraryClient)
     client.async_fetch_feed.return_value = _CAPPED_FEED
-    coordinator = LibraryDataCoordinator(
-        hass, _entry(), client, branches, birth_date, timedelta(hours=6)
+    coordinator = make_coordinator(
+        hass,
+        make_config_entry(data=ACQUISITION_PROFILE),
+        client,
+        branches=branches,
+        birth_date=birth_date,
     )
     return coordinator, client.async_expand_feed
 
@@ -919,7 +898,7 @@ async def test_coordinator_expands_every_current_age_source_before_supplemental_
     hass: HomeAssistant,
 ) -> None:
     async def expand_feed(branch, age_category, feed, coverage_end):
-        event = Event(
+        event = make_event(
             title=f"Recovered {age_category} event",
             event_date=date(2026, 7, 25),
             start_time=time(10, 0),

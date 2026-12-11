@@ -63,7 +63,6 @@ from custom_components.free_library_events.calendar_data import (
 )
 from custom_components.free_library_events.config import (
     entry_config,
-    entry_options,
     normalize_options,
     normalize_profile,
 )
@@ -86,12 +85,13 @@ from custom_components.free_library_events.const import (
     DOMAIN,
     SERVICE_RENDER_DIGEST,
 )
-from custom_components.free_library_events.coordinator import (
-    LibraryData,
-    LibraryDataCoordinator,
-)
+from custom_components.free_library_events.coordinator import LibraryData
 from custom_components.free_library_events.diagnostics import (
     async_get_config_entry_diagnostics,
+)
+from custom_components.free_library_events.digest import (
+    build_digest,
+    select_digest_events,
 )
 from custom_components.free_library_events.email_images import (
     EMAIL_IMAGE_DIRECTORY,
@@ -117,23 +117,18 @@ from custom_components.free_library_events.webcal import (
     render_icalendar,
     webcal_subscription_urls,
 )
+from tests.conftest import (
+    BEHAVIOR_INPUT,
+    PROFILE_INPUT,
+    USER_INPUT,
+    make_config_entry,
+    make_coordinator,
+    make_event,
+)
 from tests.feed_support import parsed_feed
 
 LOCAL_TIME_ZONE = ZoneInfo("America/New_York")
 AFTER_REFRESH_COOLDOWN = timedelta(seconds=REQUEST_REFRESH_DEFAULT_COOLDOWN + 1)
-
-PROFILE_INPUT = {
-    CONF_CHILD_NAME: "Avery",
-    CONF_BIRTH_DATE: "2025-01-15",
-    CONF_BRANCHES: ["SWK", "CEN"],
-}
-
-BEHAVIOR_INPUT = {
-    CONF_FILTER_MODE: "Recommended",
-    CONF_CALENDAR_DURATION: 60,
-    CONF_SCAN_INTERVAL: 21600,
-}
-USER_INPUT = PROFILE_INPUT | BEHAVIOR_INPUT | {CONF_BRANCHES: list(BRANCHES)}
 
 
 async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
@@ -163,7 +158,9 @@ async def test_reconfigure_flow_reloads_only_changed_profile(
     hass: HomeAssistant, changed: bool
 ) -> None:
     future_fields = {"future_profile": {"enabled": True}} if changed else {}
-    entry = _entry(data=PROFILE_INPUT | future_fields, options=BEHAVIOR_INPUT)
+    entry = make_config_entry(
+        data=PROFILE_INPUT | future_fields, options=BEHAVIOR_INPUT
+    )
     entry.add_to_hass(hass)
 
     result = await entry.start_reconfigure_flow(hass)
@@ -192,7 +189,7 @@ async def test_reconfigure_flow_reloads_only_changed_profile(
 
 
 async def test_user_flow_rejects_duplicate_entry(hass: HomeAssistant) -> None:
-    _entry().add_to_hass(hass)
+    make_config_entry().add_to_hass(hass)
     result = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": SOURCE_USER},
@@ -205,7 +202,9 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
     hass: HomeAssistant,
 ) -> None:
     future_option = {"future_behavior": {"enabled": True}}
-    entry = _entry(data=PROFILE_INPUT, options=BEHAVIOR_INPUT | future_option)
+    entry = make_config_entry(
+        data=PROFILE_INPUT, options=BEHAVIOR_INPUT | future_option
+    )
     entry.add_to_hass(hass)
     hass.config.external_url = "https://ha.example.test"
 
@@ -302,7 +301,7 @@ async def test_webcal_rotation_survives_url_recovery(
         CONF_WEBCAL_NAME: "Library Events",
         "future_behavior": {"enabled": True},
     }
-    entry = _entry(data=PROFILE_INPUT, options=original_options)
+    entry = make_config_entry(data=PROFILE_INPUT, options=original_options)
     entry.add_to_hass(hass)
     result = await _open_options_step(hass, entry, "regenerate_webcal")
     retry_input = {
@@ -385,7 +384,7 @@ async def test_webcal_preview_rejects_competing_update(
     hass: HomeAssistant, update: str
 ) -> None:
     original_options = BEHAVIOR_INPUT | {"future_behavior": {"enabled": True}}
-    entry = _entry(data=PROFILE_INPUT, options=original_options)
+    entry = make_config_entry(data=PROFILE_INPUT, options=original_options)
     entry.add_to_hass(hass)
     hass.config.external_url = "https://ha.example.test"
 
@@ -448,7 +447,7 @@ async def test_options_flow_with_no_webcal_url(
             CONF_WEBCAL_NAME: "Neighborhood Library Events",
             "future_behavior": {"enabled": True},
         }
-    entry = _entry(data=PROFILE_INPUT, options=options)
+    entry = make_config_entry(data=PROFILE_INPUT, options=options)
     entry.add_to_hass(hass)
 
     with patch(
@@ -597,12 +596,14 @@ async def test_setup_status_for_current_week_newborn(
 ) -> None:
     await hass.config.async_set_time_zone("America/New_York")
     birth_date = date(2026, 10, birth_day)
-    entry = _entry(data=USER_INPUT | {CONF_BIRTH_DATE: birth_date.isoformat()})
+    entry = make_config_entry(
+        data=USER_INPUT | {CONF_BIRTH_DATE: birth_date.isoformat()}
+    )
     entry.add_to_hass(hass)
 
     async def fetch_feed(branch, age_category, _coverage_end=None):
         events = tuple(
-            Event(
+            make_event(
                 title="Baby Storytime",
                 event_date=event_date,
                 start_time=time(10, 30),
@@ -669,9 +670,9 @@ async def test_status_projection_checks_current_week_and_advances_at_monday(
 ) -> None:
     scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
-    event = Event(
+    event = make_event(
         title="Current-week storytime",
         event_date=date(2026, 7, 22),
         start_time=time(10, 30),
@@ -743,7 +744,7 @@ async def test_unchanged_status_projection_skips_state_write_and_source_io(
 ) -> None:
     scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
     monday = datetime(2026, 7, 20, 23, 59, tzinfo=LOCAL_TIME_ZONE)
     with (
@@ -781,7 +782,7 @@ async def test_status_projection_reschedules_for_runtime_timezone_change(
 ) -> None:
     scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
     utc_now = datetime(2026, 7, 20, 16, tzinfo=ZoneInfo("UTC"))
 
@@ -829,7 +830,7 @@ async def test_status_projection_reschedules_on_failure_recovery_and_unload(
 ) -> None:
     scheduled = projection_schedule
     await hass.config.async_set_time_zone("America/New_York")
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
     monday = datetime(2026, 7, 20, 12, tzinfo=LOCAL_TIME_ZONE)
     with (
@@ -908,10 +909,8 @@ async def test_status_projection_cancels_on_aborted_add(
     projection_schedule: list[tuple[Callable[[datetime], None], datetime, Mock]],
 ) -> None:
     hass = HomeAssistant(str(tmp_path))
-    entry = _entry()
-    coordinator = LibraryDataCoordinator(
-        hass, entry, Mock(spec=LibraryClient), (), date(2025, 1, 15), timedelta(hours=6)
-    )
+    entry = make_config_entry()
+    coordinator = make_coordinator(hass, entry, Mock(spec=LibraryClient), branches=())
     coordinator.data = LibraryData((), {}, {}, {}, datetime(2026, 7, 1, tzinfo=UTC))
     status = LibraryStatusSensor(entry, coordinator)
     status.add_to_platform_start(hass, Mock(), None)
@@ -926,7 +925,7 @@ async def test_status_projection_cancels_on_aborted_add(
 async def test_status_publishes_each_consecutive_failure_attempt(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
 
     with patch.object(
@@ -1002,7 +1001,7 @@ async def test_status_publishes_each_consecutive_failure_attempt(
 async def test_failed_setup_releases_runtime_and_platforms_before_retry(
     hass: HomeAssistant, failure: str, rollback_error: BaseException | None
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
     setup_started = asyncio.Event()
     release_setup = asyncio.Event()
@@ -1107,15 +1106,17 @@ async def test_failed_setup_releases_runtime_and_platforms_before_retry(
 async def test_setup_entities_action_and_redacted_diagnostics(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
+    image_url = "https://libwww.freelibrary.org/images/storytime.png"
+    fallback_url = "https://libwww.freelibrary.org/images/fallback.png"
 
     async def fetch_filtered(branch, age_category, _coverage_end=None):
         event = replace(
             _baby_storytime(branch, age_category),
-            image_url="https://libwww.freelibrary.org/images/storytime.png",
+            image_url=fallback_url if branch.code == "CEN" else image_url,
             end_at=datetime(2026, 7, 22, 12, 0, tzinfo=LOCAL_TIME_ZONE),
-            description_links=(
+            related_links=(
                 DescriptionLink("Early literacy", "https://example.test/literacy"),
             ),
             room="Storyhour Room",
@@ -1212,7 +1213,8 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     assert "Avery" in response["subject"]
     json.dumps(response)
 
-    image_url = "https://libwww.freelibrary.org/images/storytime.png"
+    assert f'src="{image_url}"' in response["html"]
+    assert "images" not in response
     image_path = Path(
         hass.config.media_dirs["local"],
         EMAIL_IMAGE_DIRECTORY,
@@ -1226,9 +1228,10 @@ async def test_setup_entities_action_and_redacted_diagnostics(
             DownloadedImage(image_url, b"image", ".png"),
             DownloadedImage(unused_image_url, b"unused", ".png"),
         ),
-        requested_count=2,
-        failure_count=0,
-        failure_examples=(),
+        requested_count=3,
+        failure_count=1,
+        failure_examples=("Publisher image request failed",),
+        fallback_urls=(fallback_url,),
     )
     stored_bundle = StoredImageBundle(
         {
@@ -1292,9 +1295,10 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     ]
     assert embedded["metadata"]["embedded_image_count"] == 1
     assert embedded["metadata"]["smtp_attachment_count"] == 1
-    assert embedded["metadata"]["image_download_count"] == 2
-    assert embedded["metadata"]["image_download_failure_count"] == 0
+    assert embedded["metadata"]["image_download_count"] == 3
+    assert embedded["metadata"]["image_download_failure_count"] == 1
     assert 'src="cid:event-01.png"' in embedded["html"]
+    assert f'src="{fallback_url}"' in embedded["html"]
     assert "cid:event-02.png" not in embedded["html"]
     json.dumps(embedded)
     assert 'class="event-hero-image-cell"' in embedded["html"]
@@ -1310,6 +1314,9 @@ async def test_setup_entities_action_and_redacted_diagnostics(
             "custom_components.free_library_events.store_downloaded_images",
             side_effect=OSError("storage unavailable"),
         ),
+        patch(
+            "custom_components.free_library_events.build_digest", wraps=build_digest
+        ) as render,
         patch("custom_components.free_library_events.purge_stored_image_runs"),
         patch(
             "custom_components.free_library_events.dt_util.now",
@@ -1322,12 +1329,18 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     assert remote_fallback["images"] == []
     assert remote_fallback["attachments"] == []
     assert remote_fallback["metadata"]["smtp_attachment_count"] == 0
-    assert remote_fallback["metadata"]["image_download_failure_count"] == 2
+    assert remote_fallback["metadata"]["image_download_failure_count"] == 3
     assert remote_fallback["metadata"]["image_download_failure_examples"] == [
         "Home Assistant could not store digest images"
     ]
     assert "storage unavailable" not in repr(remote_fallback)
     assert f'src="{image_url}"' in remote_fallback["html"]
+    assert 'class="event-poster-image-cell"' in remote_fallback["html"]
+    assert 'src="cid:' not in remote_fallback["html"]
+    assert f'src="{unused_image_url}"' not in remote_fallback["html"]
+    images = render.call_args.kwargs["images"]
+    assert images[fallback_url] == (fallback_url, "side")
+    assert images[image_url] == (image_url, "side")
 
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert "Avery" not in repr(diagnostics)
@@ -1350,10 +1363,84 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     }
 
 
+async def test_digest_keeps_chronological_groups_when_image_download_fails(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_config_entry(data=PROFILE_INPUT, options=BEHAVIOR_INPUT)
+    entry.add_to_hass(hass)
+    far, near = BRANCHES["CEN"], BRANCHES["SWK"]
+    hass.config.latitude = near.latitude
+    hass.config.longitude = near.longitude
+    image_url = "https://libwww.freelibrary.org/images/storytime.png"
+    far_monday = make_event(
+        title="Baby Storytime",
+        branch=far,
+        age_categories=("Baby",),
+        event_date=date(2026, 7, 20),
+        image_url=image_url,
+    )
+    near_monday = replace(far_monday, branch=near, start_time=time(11))
+    near_tuesday = replace(near_monday, event_date=date(2026, 7, 21))
+    later = replace(far_monday, event_date=date(2026, 7, 27))
+    events = (far_monday, near_monday, near_tuesday, later)
+
+    async def fetch_filtered(branch, age_category, _coverage_end=None):
+        return parsed_feed(
+            *(
+                event
+                for event in events
+                if event.branch == branch and age_category == "Baby"
+            )
+        )
+
+    with (
+        patch.object(LibraryClient, "async_fetch_feed", side_effect=fetch_filtered),
+        patch(
+            "custom_components.free_library_events.dt_util.now",
+            return_value=datetime(2026, 7, 20, tzinfo=LOCAL_TIME_ZONE),
+        ),
+        patch(
+            "custom_components.free_library_events.select_digest_events",
+            wraps=select_digest_events,
+        ) as select,
+        patch(
+            "custom_components.free_library_events.async_download_event_images",
+            return_value=ImageDownloadBatch(
+                images=(),
+                requested_count=1,
+                failure_count=1,
+                failure_examples=("Image not found",),
+            ),
+        ) as download,
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        response = await _render_digest(
+            hass, {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True}
+        )
+
+    select.assert_called_once()
+    assert [event_identity(event) for event in download.await_args.args[1]] == [
+        event_identity(event) for event in (near_monday, near_tuesday, far_monday)
+    ]
+    assert response["html"].count('class="event-day-title"') == 2
+    assert response["html"].index("Monday, July 20") < response["html"].index(
+        "Tuesday, July 21"
+    )
+    assert response["message"].count("MONDAY, JULY 20") == 1
+    assert response["metadata"]["included_occurrence_ids"] == [
+        event_identity(event) for event in events[:3]
+    ]
+    assert response["metadata"]["source_counts"] == {far.name: 2, near.name: 2}
+    assert response["metadata"]["image_download_failure_count"] == 1
+    assert response["images"] == []
+    assert "<img " not in response["html"]
+
+
 async def test_cancelled_image_storage_retains_its_expiry_cleanup(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
     store_started = asyncio.Event()
     release_store = threading.Event()
@@ -1431,7 +1518,7 @@ async def test_cancelled_image_storage_retains_its_expiry_cleanup(
 async def test_render_digest_rejects_superseded_entry_during_refresh(
     hass: HomeAssistant, supersession: str
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
 
     with (
@@ -1476,7 +1563,7 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
     source_started = asyncio.Event()
     release_source = asyncio.Event()
@@ -1490,7 +1577,7 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
             source_started.set()
             await release_source.wait()
             events = (
-                Event(
+                make_event(
                     title="Newly refreshed storytime",
                     event_date=date(2026, 7, 22),
                     start_time=time(10, 30),
@@ -1581,7 +1668,7 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
     branch_url = branch.rss_url_for_age("Adult")
     other_url = other_branch.rss_url_for_age("Adult")
     token = "synthetic-refresh-recovery-token"
-    entry = _entry(
+    entry = make_config_entry(
         data={
             **USER_INPUT,
             CONF_BIRTH_DATE: "1980-01-15",
@@ -1726,7 +1813,7 @@ def selection_calendar() -> LibraryCalendar:
     """Three real source events, including one with a fallback duration."""
 
     events = tuple(
-        Event(
+        make_event(
             title=f"Storytime {hour}",
             event_date=date(2026, 7, 22),
             start_time=time(hour),
@@ -1946,7 +2033,7 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
     expected_location: str,
     expected_context: str,
 ) -> None:
-    event = Event(
+    event = make_event(
         title="Family Storytime",
         event_date=date(2026, 7, 22),
         start_time=time(10, 30),
@@ -2044,7 +2131,7 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
         description = (
             "Stories and songs for babies in Shakespeare Park, weather permitting."
         )
-    event = Event(
+    event = make_event(
         title="Baby & Toddler Storytime!",
         event_date=date(2026, 9, 28),
         start_time=time(10, 30),
@@ -2059,7 +2146,7 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
     )
     profile = USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15", CONF_BRANCHES: ["CEN"]}
     token = "synthetic-conditional-location-token"
-    entry = _entry(
+    entry = make_config_entry(
         data=profile,
         options={CONF_PUBLISH_WEBCAL: True, CONF_WEBCAL_TOKEN: token},
     )
@@ -2125,7 +2212,7 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
 
 
 def test_webcal_serializes_current_filtered_events_as_rfc5545() -> None:
-    event = Event(
+    event = make_event(
         title="Stories, Songs; and Café Fun",
         event_date=date(2026, 7, 22),
         start_time=time(10, 30),
@@ -2170,7 +2257,7 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     hass_client_no_auth: ClientSessionGenerator,
 ) -> None:
     token = "valid-synthetic-subscription-token"
-    entry = _entry(
+    entry = make_config_entry(
         options={
             CONF_PUBLISH_WEBCAL: True,
             CONF_WEBCAL_TOKEN: token,
@@ -2284,7 +2371,7 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     assert "X-WR-CALNAME:Renamed Library Events" in renamed_body
     assert f"DTSTAMP:{changed_at:%Y%m%dT%H%M%SZ}" in renamed_body
 
-    added_event = Event(
+    added_event = make_event(
         title="Newly fetched event",
         event_date=date(2026, 7, 23),
         start_time=time(14, 0),
@@ -2339,7 +2426,7 @@ async def test_webcal_only_options_edit_applies_live_without_reload(
     hass_client_no_auth: ClientSessionGenerator,
 ) -> None:
     token = "live-synthetic-subscription-token"
-    entry = _entry(
+    entry = make_config_entry(
         options={
             **BEHAVIOR_INPUT,
             CONF_PUBLISH_WEBCAL: True,
@@ -2407,13 +2494,13 @@ async def test_options_flow_reloads_unless_only_webcal_keys_change(
         CONF_WEBCAL_NAME: "Library Events",
     }
     options = webcal_options if sparse else {**BEHAVIOR_INPUT, **webcal_options}
-    entry = _entry(data=PROFILE_INPUT, options=options)
+    entry = make_config_entry(data=PROFILE_INPUT, options=options)
     entry.add_to_hass(hass)
     flow = FreeLibraryEventsOptionsFlow()
     flow.hass = hass
     flow.handler = entry.entry_id
 
-    current = entry_options(entry.options)
+    current = normalize_options(entry.options)
     flow._save_options(normalize_options(current | changes))
 
     assert flow.automatic_reload is reloads
@@ -2424,18 +2511,17 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
 ) -> None:
     """The same config entry advances to new official feeds without hard-coding."""
 
-    entry = _entry()
+    entry = make_config_entry()
 
     client = types.SimpleNamespace(
         async_fetch_feed=AsyncMock(return_value=parsed_feed())
     )
-    coordinator = LibraryDataCoordinator(
+    coordinator = make_coordinator(
         hass,
         entry,
         client,
-        (BRANCHES["CEN"],),
-        date(2008, 8, 15),
-        timedelta(hours=6),
+        branches=(BRANCHES["CEN"],),
+        birth_date=date(2008, 8, 15),
     )
 
     with patch(
@@ -2474,7 +2560,7 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
 async def test_digest_week_matches_acquisition_horizon(
     hass: HomeAssistant, reference: date, monday: date, sunday: date
 ) -> None:
-    entry = _entry(data=PROFILE_INPUT | {CONF_BRANCHES: ["CEN"]})
+    entry = make_config_entry(data=PROFILE_INPUT | {CONF_BRANCHES: ["CEN"]})
     entry.add_to_hass(hass)
     capped = BranchFeed(
         events=(),
@@ -2513,7 +2599,7 @@ async def test_digest_week_matches_acquisition_horizon(
 async def test_supplemental_coverage_disclosure(
     hass: HomeAssistant, operational_failure: bool
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     entry.add_to_hass(hass)
 
     async def fetch_feed(branch, age_category, _coverage_end=None):
@@ -2580,7 +2666,7 @@ async def test_supplemental_coverage_disclosure(
 async def test_coordinator_retains_partial_source_success(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     private_detail = "synthetic private source detail"
     success = parsed_feed()
 
@@ -2594,14 +2680,7 @@ async def test_coordinator_retains_partial_source_success(
         raise LibraryApiError(SOURCE_ERROR_REQUEST_FAILED)
 
     client = types.SimpleNamespace(async_fetch_feed=AsyncMock(side_effect=fetch_feed))
-    coordinator = LibraryDataCoordinator(
-        hass,
-        entry,
-        client,
-        (BRANCHES["SWK"],),
-        date(2025, 1, 15),
-        timedelta(hours=6),
-    )
+    coordinator = make_coordinator(hass, entry, client)
     data = await coordinator._async_update_data()
     assert data.source_counts == {"SWK": 0}
     assert data.source_errors == {
@@ -2652,7 +2731,7 @@ def test_library_data_detaches_nested_mappings() -> None:
 async def test_diagnostics_categorize_unexpected_coordinator_exception(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     private_detail = "synthetic private coordinator detail"
     entry.runtime_data = types.SimpleNamespace(
         data=None,
@@ -2669,20 +2748,13 @@ async def test_diagnostics_categorize_unexpected_coordinator_exception(
 async def test_coordinator_retains_complete_failure_evidence_without_retrying_policy_errors(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     client = types.SimpleNamespace(
         async_fetch_feed=AsyncMock(
             side_effect=LibraryApiError(SOURCE_ERROR_REQUEST_FAILED)
         )
     )
-    coordinator = LibraryDataCoordinator(
-        hass,
-        entry,
-        client,
-        (BRANCHES["SWK"],),
-        date(2025, 1, 15),
-        timedelta(hours=6),
-    )
+    coordinator = make_coordinator(hass, entry, client)
     with pytest.raises(UpdateFailed) as failure:
         await coordinator._async_update_data()
 
@@ -2705,7 +2777,7 @@ async def test_coordinator_retains_complete_failure_evidence_without_retrying_po
 async def test_coordinator_bounds_expedited_retry_and_exposes_current_attempt(
     hass: HomeAssistant,
 ) -> None:
-    entry = _entry()
+    entry = make_config_entry()
     client = types.SimpleNamespace(
         async_fetch_feed=AsyncMock(
             side_effect=LibraryApiError(
@@ -2714,14 +2786,7 @@ async def test_coordinator_bounds_expedited_retry_and_exposes_current_attempt(
             )
         )
     )
-    coordinator = LibraryDataCoordinator(
-        hass,
-        entry,
-        client,
-        (BRANCHES["SWK"],),
-        date(2025, 1, 15),
-        timedelta(hours=6),
-    )
+    coordinator = make_coordinator(hass, entry, client)
 
     with pytest.raises(UpdateFailed) as first_failure:
         await coordinator._async_update_data()
@@ -2807,7 +2872,7 @@ async def test_coordinator_bounds_expedited_retry_and_exposes_current_attempt(
 
 
 def _baby_storytime(branch: Branch, age_category: str) -> Event:
-    return Event(
+    return make_event(
         title="Baby Storytime",
         event_date=date(2026, 7, 22),
         start_time=time(10, 30),
@@ -2842,19 +2907,3 @@ async def _open_options_step(
     manager = hass.config_entries.options
     result = await manager.async_init(entry.entry_id)
     return await manager.async_configure(result["flow_id"], {"next_step_id": step})
-
-
-def _entry(
-    *,
-    data: dict[str, Any] = USER_INPUT,
-    options: dict[str, Any] | None = None,
-) -> MockConfigEntry:
-    return MockConfigEntry(
-        domain=DOMAIN,
-        title="Free Library Events",
-        unique_id=DOMAIN,
-        data=data,
-        options=options,
-        version=1,
-        minor_version=CONFIG_ENTRY_MINOR_VERSION,
-    )

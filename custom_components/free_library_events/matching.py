@@ -158,44 +158,28 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
 
 
 _BABY_TERM = r"(?:bab(?:y|ies)|infants?)"
-_BABY_AUDIENCE_CONTINUATION = (
+_AUDIENCE_CONTINUATION = (
     r"(?=\s*(?:$|[.,;:!?)]|(?:and|or|with|who|to|from|under|up to|ages?|aged|"
     r"can|may|will|enjoys?|loves?|explores?|learns?|plays?)\b))"
 )
-_BABY_PROGRAM = (
+_BABY_PROGRAMS = (
     r"(?:story[ -]?(?:time|hour)|music|play(?:time|group)|rhymes?|bounce|yoga|"
     r"massage|sign(?:ing| language)|program|event|session|class|stories|songs|activities)"
 )
-_BABY_AUDIENCE_SUBJECT = (
-    rf"(?:(?:your\s+)?{_BABY_TERM}(?:\s*(?:&|and|with|/)\s*"
-    r"(?:(?:their|a)\s+)?(?:caregivers?|parents?|toddlers?))?"
-    rf"|(?:caregivers?|parents?|toddlers?)\s*(?:&|and|with|/)\s*{_BABY_TERM})"
-)
-_BABY_AUDIENCE_RE = re.compile(
-    # Anchor age inference to a program, eligibility statement or invitation.
-    # Topic phrases such as "care for babies" or "their infants" are not enough.
-    r"\b(?:baby\s*(?:&|and)\s*me|read,?\s+baby,?\s+read|lap[ -]sit)\b"
-    rf"|(?:^|[.!?]\s+)(?:(?:(?:this|the|a|our)\s+)?{_BABY_PROGRAM}"
-    rf"(?:\s+(?:(?:and|&)\s+)?{_BABY_PROGRAM})*\s+(?:(?:is|are)\s+)?)?"
-    r"(?:(?:designed|intended|suitable|appropriate|recommended|perfect)\s+)?"
-    rf"for\s+{_BABY_TERM}{_BABY_AUDIENCE_CONTINUATION}"
-    rf"|(?:^|[.!?]\s+){_BABY_AUDIENCE_SUBJECT}\s+"
-    r"(?:(?:(?:are|is)\s+)?welcome|(?:can|may)\s+(?:attend|join|participate|enjoy))\b"
-    rf"|(?:^|[.!?]\s+)(?:bring|join us with)\s+(?:your\s+)?{_BABY_TERM}"
-    rf"{_BABY_AUDIENCE_CONTINUATION}",
-    re.MULTILINE,
-)
-_ADULT_AUDIENCE_RE = re.compile(r"\badults?\b")
 _GROUP_TERMS = (
+    ("Baby", _BABY_TERM),
     ("Toddler", r"(?:toddlers?|twos)"),
     ("Preschool", r"pre-?school(?:ers?)?"),
     ("School Age", r"school[ -]aged?"),
     ("Young Adult", r"teen(?:s|age(?:rs?)?)?"),
 )
-_ANY_GROUP = rf"(?:{_BABY_TERM}|{'|'.join(term for _, term in _GROUP_TERMS)})(?:\s+(?:children|kids))?"
-_GROUP_PROGRAM = (
-    rf"(?:{_BABY_PROGRAM}|crafts?|games?|club|(?:process\s+)?art(?:\s+studio)?)"
+_ANY_GROUP = (
+    rf"(?:{'|'.join(term for _, term in _GROUP_TERMS)})(?:\s+(?:children|kids))?"
 )
+_GROUP_PROGRAM = (
+    rf"(?:{_BABY_PROGRAMS}|crafts?|games?|club|(?:process\s+)?art(?:\s+studio)?)"
+)
+_SENTENCE_START = r"(?:^|[.!?]\s+)"
 
 
 def _program_title_pattern(term: str) -> re.Pattern[str]:
@@ -206,39 +190,51 @@ def _program_title_pattern(term: str) -> re.Pattern[str]:
     )
 
 
-_BABY_PROGRAM_TITLE = _program_title_pattern(_BABY_TERM)
-
-
 def _audience_pattern(term: str) -> re.Pattern[str]:
     """Recognize an age group as participants, not just a topic."""
 
-    audience = rf"{term}(?:\s+(?:children|kids))?"
+    if term == _BABY_TERM:
+        # Baby wording also names companions and recognizable programs in prose.
+        companion = r"(?:caregivers?|parents?|toddlers?)"
+        conjunction = r"\s*(?:&|and|with|/)\s*"
+        audience = term
+        subject = (
+            rf"(?:(?:your\s+)?{term}(?:{conjunction}(?:(?:their|a)\s+)?{companion})?"
+            rf"|{companion}{conjunction}{term})"
+        )
+        eligibility = rf"for\s+{audience}"
+        program = _BABY_PROGRAMS
+        named_programs = (
+            r"\b(?:baby\s*(?:&|and)\s*me|read,?\s+baby,?\s+read|lap[ -]sit)\b|"
+        )
+    else:
+        audience = subject = rf"{term}(?:\s+(?:children|kids))?"
+        eligibility = (
+            rf"(?:for|open to)\s+(?:{_ANY_GROUP}(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*&\s*))*"
+            rf"{audience}"
+        )
+        program = _GROUP_PROGRAM
+        named_programs = ""
     return re.compile(
-        rf"(?:^|[.!?]\s+)(?:(?:(?:this|the|a|our)\s+)?{_GROUP_PROGRAM}"
-        rf"(?:\s+(?:(?:and|&)\s+)?{_GROUP_PROGRAM})*\s+(?:(?:is|are)\s+)?)?"
+        rf"{named_programs}{_SENTENCE_START}(?:(?:(?:this|the|a|our)\s+)?{program}"
+        rf"(?:\s+(?:(?:and|&)\s+)?{program})*\s+(?:(?:is|are)\s+)?)?"
         r"(?:(?:designed|intended|suitable|appropriate|recommended|perfect)\s+)?"
-        rf"(?:for|open to)\s+(?:{_ANY_GROUP}(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*&\s*))*"
-        rf"{audience}{_BABY_AUDIENCE_CONTINUATION}"
-        rf"|(?:^|[.!?]\s+){audience}\s+"
+        rf"{eligibility}{_AUDIENCE_CONTINUATION}"
+        rf"|{_SENTENCE_START}{subject}\s+"
         r"(?:(?:(?:are|is)\s+)?welcome|(?:can|may)\s+(?:attend|join|participate|enjoy))\b"
-        rf"|(?:^|[.!?]\s+)(?:bring|join us with)\s+(?:your\s+)?{audience}"
-        rf"{_BABY_AUDIENCE_CONTINUATION}",
+        rf"|{_SENTENCE_START}(?:bring|join us with)\s+(?:your\s+)?{audience}"
+        rf"{_AUDIENCE_CONTINUATION}",
         re.MULTILINE,
     )
 
 
 _GROUP_AUDIENCES = tuple(
-    (
-        category,
-        re.compile(rf"\b{term}\b"),
-        _audience_pattern(term),
-        _program_title_pattern(term),
-    )
+    (category, _audience_pattern(term), _program_title_pattern(term))
     for category, term in _GROUP_TERMS
 )
 
 
-def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
+def classify_event(event: Event, birth_date: date) -> FitRank:
     """Classify age fit on the event date."""
 
     if event.event_date < birth_date:
@@ -258,13 +254,7 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
         return "best"
 
     audience_text = f"{title_text}\n{description_text}"
-    baby_audience = _BABY_AUDIENCE_RE.search(audience_text) or (
-        _BABY_PROGRAM_TITLE.search(title_text)
-    )
-    _, minimum, maximum = AGE_CATEGORY_WINDOWS[AGE_CATEGORY_ORDER["Baby"]]
-    if baby_audience and minimum <= child_months < maximum:
-        return "best"
-    for category, _, pattern, program_title in _GROUP_AUDIENCES:
+    for category, pattern, program_title in _GROUP_AUDIENCES:
         _, minimum, maximum = AGE_CATEGORY_WINDOWS[AGE_CATEGORY_ORDER[category]]
         if minimum <= child_months < maximum and (
             pattern.search(audience_text) or program_title.search(title_text)
@@ -305,30 +295,6 @@ def classify_event(event: Event, birth_date: date) -> FitRank:  # noqa: C901
 
     if child_months < 72 and ("range of ages" in text or "playgroup" in text):
         return "possible"
-
-    if event.age_categories:
-        return "exclude"
-
-    if (
-        baby_audience
-        or _ADULT_AUDIENCE_RE.search(text)
-        or any(bare.search(text) for _, bare, _, _ in _GROUP_AUDIENCES)
-    ):
-        return "exclude"
-
-    if child_months < ADULT_START_MONTHS and any(
-        term in text
-        for term in (
-            "kid",
-            "child",
-            "family",
-            "storytime",
-            "craft",
-            "sensory",
-            "all ages",
-        )
-    ):
-        return "broad"
 
     return "exclude"
 

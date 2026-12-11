@@ -7,7 +7,7 @@ import logging
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import probatio
 from homeassistant.components import media_source
@@ -61,7 +61,8 @@ from .email_images import (
     remove_stored_image_run,
     store_downloaded_images,
 )
-from .model import BRANCHES, digest_week_bounds, event_identity
+from .email_render import CardImage
+from .model import BRANCHES, digest_week_bounds
 from .webcal import async_register_webcal_view
 
 _LOGGER = logging.getLogger(__name__)
@@ -272,23 +273,22 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
         )
         if branch_distance is not None:
             distance_by_branch_code[branch.code] = branch_distance
-    image_url_overrides: dict[str, str] | None = None
-    image_layout_overrides: dict[str, Literal["side", "hero"]] | None = None
+    selection = select_digest_events(
+        data.events,
+        birth_date=birth_date,
+        filter_mode=config[CONF_FILTER_MODE],
+        week_start=week_start,
+        week_end=week_end,
+    )
     embed_images = call.data[ATTR_EMBED_IMAGES]
     if embed_images:
         image_root, source_directory_id = _email_image_storage(hass)
-        _weekly_events, included_events = select_digest_events(
-            data.events,
-            birth_date=birth_date,
-            filter_mode=config[CONF_FILTER_MODE],
-            week_start=week_start,
-            week_end=week_end,
-        )
-        included_events.sort(
-            key=lambda event: distance_priority(event, distance_by_branch_code)
+        image_candidates = sorted(
+            selection.included,
+            key=lambda event: distance_priority(event, distance_by_branch_code),
         )
         download_batch = await async_download_event_images(
-            async_get_clientsession(hass), included_events
+            async_get_clientsession(hass), image_candidates
         )
         image_download_failure_count = download_batch.failure_count
         image_download_failure_examples = download_batch.failure_examples
@@ -303,31 +303,28 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
                 f"{DOMAIN} store digest images",
             )
         )
-        render_urls = {url: url for url in download_batch.fallback_urls}
-        source_layouts: dict[str, str] = {}
+        images: dict[str, CardImage] = {
+            url: (url, "side") for url in download_batch.fallback_urls
+        }
         embedded_image_paths: tuple[str, ...] = ()
         if stored_images is None:
             image_download_failure_count = download_batch.requested_count
             image_download_failure_examples = (
                 "Home Assistant could not store digest images",
             )
-            render_urls.update(
-                (image.source_url, image.source_url) for image in download_batch.images
+            images.update(
+                (image.source_url, (image.source_url, "side"))
+                for image in download_batch.images
             )
         else:
-            render_urls.update(stored_images.source_url_to_cid)
-            source_layouts = stored_images.source_url_to_layout
+            images.update(
+                (
+                    source_url,
+                    (cid, stored_images.source_url_to_layout.get(source_url, "side")),
+                )
+                for source_url, cid in stored_images.source_url_to_cid.items()
+            )
             embedded_image_paths = stored_images.paths
-        image_url_overrides = {
-            event_identity(event): render_url
-            for event in included_events
-            if (render_url := render_urls.get(event.image_url))
-        }
-        image_layout_overrides = {
-            event_identity(event): "hero"
-            for event in included_events
-            if source_layouts.get(event.image_url) == "hero"
-        }
     response = await hass.async_add_executor_job(
         partial(
             build_digest,
@@ -337,14 +334,13 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
             duration_minutes=config[CONF_CALENDAR_DURATION],
             selected_branches=branches,
             reference_date=reference_date,
-            events=data.events,
+            selection=selection,
             source_counts=source_counts,
             source_errors=source_errors,
             source_warnings=source_warnings,
             supplemental_age_failures=supplemental_failures,
             supplemental_age_limitations=supplemental_limitations,
-            image_url_overrides=image_url_overrides,
-            image_layout_overrides=image_layout_overrides,
+            images=images if embed_images else None,
             distance_by_branch_code=distance_by_branch_code,
         )
     )

@@ -17,6 +17,7 @@ from PIL import Image
 
 from custom_components.free_library_events import email_images
 from custom_components.free_library_events.model import BRANCHES, Event
+from tests.conftest import make_event
 
 
 def _image_bytes(image_format: str, width: int, height: int) -> bytes:
@@ -78,7 +79,7 @@ class _Session:
 
 
 def _event(title: str, image_url: str) -> Event:
-    return Event(
+    return make_event(
         title=title,
         event_date=date(2026, 7, 20),
         start_time=time(10, 30),
