@@ -28,7 +28,6 @@ from .model import (
     event_is_active,
     event_merge_priority,
     merge_events,
-    normalize_child_name,
 )
 
 MAX_CARD_DESCRIPTION_CHARS = 1_800
@@ -228,8 +227,6 @@ def build_digest(
     distance_by_branch_code: Mapping[str, float] | None = None,
 ) -> dict[str, object]:
     """Build the complete JSON-serializable email response."""
-
-    child_name = normalize_child_name(child_name)
 
     week_start, week_end = digest_week_bounds(reference_date)
     weekly_events, source_included = select_digest_events(

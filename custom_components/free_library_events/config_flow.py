@@ -142,8 +142,6 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(
         config_entry: config_entries.ConfigEntry,
     ) -> config_entries.OptionsFlow:
-        """Return the options flow."""
-
         return FreeLibraryEventsOptionsFlow()
 
     async def async_step_user(
@@ -178,7 +176,7 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Update required profile and branch-selection data."""
 
         entry = self._get_reconfigure_entry()
-        current = normalize_profile({**entry.data, **entry.options})
+        current = normalize_profile(entry.data)
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -226,7 +224,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         # Stored options may omit defaults that setup already applied.
         current = {
             **entry.options,
-            **entry_options(entry.data, entry.options),
+            **entry_options(entry.options),
         }
         changed = {
             key
@@ -265,10 +263,8 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage integration options."""
-
         del user_input
-        current = entry_options(self.config_entry.data, self.config_entry.options)
+        current = entry_options(self.config_entry.options)
         menu_options = ["behavior", "webcal"]
         if CONF_WEBCAL_TOKEN in current:
             menu_options.append("regenerate_webcal")
@@ -283,7 +279,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Edit filtering and timing controls."""
 
-        current = entry_options(self.config_entry.data, self.config_entry.options)
+        current = entry_options(self.config_entry.options)
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -310,7 +306,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
                 self._pending = None
                 return self.async_abort(reason="options_changed")
         else:
-            current = entry_options(self.config_entry.data, self.config_entry.options)
+            current = entry_options(self.config_entry.options)
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -337,7 +333,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Confirm invalidation and replace the private feed token."""
 
-        current = entry_options(self.config_entry.data, self.config_entry.options)
+        current = entry_options(self.config_entry.options)
         if CONF_WEBCAL_TOKEN not in current:
             return await self.async_step_webcal()
         if user_input is not None:
@@ -354,8 +350,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Display both subscription URL schemes before saving."""
 
-        if self._pending is None:
-            return await self.async_step_init()
+        assert self._pending is not None
         owner, pending_options = self._pending
         if user_input is not None:
             owner_changed = owner != self._entry_owner()

@@ -134,12 +134,10 @@ def _normalize_integer(value: object, error: str) -> int:
     return int(value)
 
 
-def entry_options(
-    entry_data: Mapping[str, Any], entry_option_values: Mapping[str, Any]
-) -> dict[str, Any]:
-    """Return normalized options, with options overriding entry data."""
+def entry_options(entry_option_values: Mapping[str, Any]) -> dict[str, Any]:
+    """Return normalized options from the entry's options store."""
 
-    return normalize_options({**entry_data, **entry_option_values})
+    return normalize_options(entry_option_values)
 
 
 def updated_entry_options(
@@ -156,11 +154,10 @@ def updated_entry_options(
 def entry_config(
     entry_data: Mapping[str, Any], entry_option_values: Mapping[str, Any]
 ) -> dict[str, Any]:
-    """Return effective entry config, with options overriding initial data."""
+    """Return effective config: the profile from data, behavior from options."""
 
-    values = {**entry_data, **entry_option_values}
-    profile = normalize_profile(values)
-    options = normalize_options(values)
+    profile = normalize_profile(entry_data)
+    options = normalize_options(entry_option_values)
     options.pop(CONF_WEBCAL_TOKEN, None)
     return {**profile, **options}
 

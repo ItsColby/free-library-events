@@ -163,14 +163,13 @@ async def async_setup(hass: HomeAssistant, config: dict[str, object]) -> bool:
     async_register_webcal_view(hass)
     image_root, _source_directory_id = _email_image_storage(hass)
     await hass.async_add_executor_job(purge_stored_image_runs, image_root)
-    if not hass.services.has_service(DOMAIN, SERVICE_RENDER_DIGEST):
-        hass.services.async_register(
-            DOMAIN,
-            SERVICE_RENDER_DIGEST,
-            _async_render_digest,
-            schema=RENDER_DIGEST_SCHEMA,
-            supports_response=SupportsResponse.ONLY,
-        )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_RENDER_DIGEST,
+        _async_render_digest,
+        schema=RENDER_DIGEST_SCHEMA,
+        supports_response=SupportsResponse.ONLY,
+    )
     return True
 
 
@@ -181,8 +180,6 @@ async def async_migrate_entry(hass: HomeAssistant, entry: LibraryConfigEntry) ->
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> bool:
-    """Set up a Free Library Events config entry."""
-
     config = entry_config(entry.data, entry.options)
     client = LibraryClient(async_get_clientsession(hass))
     coordinator = LibraryDataCoordinator(
@@ -209,8 +206,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> b
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> bool:
-    """Unload the integration entities."""
-
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 

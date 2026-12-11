@@ -97,7 +97,7 @@ The [image store](../custom_components/free_library_events/email_images.py) owns
 
 ## WebCal is a revocable read capability
 
-GET and HEAD on `/api/free_library_events/calendar/{token}.ics` have the same [entry and token requirements](usage.md#check-coverage-and-recover) and return the same cache metadata. `ETag` hashes the body, and `Last-Modified` uses the later of the snapshot and entry modification time. `If-None-Match` takes precedence over `If-Modified-Since`. The cache policy is `private, max-age=300, must-revalidate`. A 503 includes `Retry-After: 300`.
+GET and HEAD on `/api/free_library_events/calendar/{token}.ics` have the same [entry and token requirements](usage.md#check-coverage-and-recover) and return the same cache metadata. `ETag` hashes the body, and `Last-Modified` uses the later of the snapshot and entry modification time. `If-None-Match` takes precedence over `If-Modified-Since`. The cache policy is `private, max-age=300, must-revalidate`.
 
 The options flow generates a token with `token_urlsafe(32)` when enabling a subscription without one or rotating it. Submitting a staged subscription URL aborts if entry data or options changed since staging.
 
@@ -107,7 +107,7 @@ The serializer uses deterministic RFC 5545 content, escaped text, CRLF line endi
 
 ## Persistent identity and change boundaries
 
-Entry data holds the profile, and entry options hold behavior and subscription settings. [`normalize_profile` and `normalize_options`](../custom_components/free_library_events/config.py) validate both UI and runtime reads. Updates preserve unknown stored fields where supported. The WebCal token stays in options and is excluded from effective runtime config.
+Entry data holds the profile, and entry options hold behavior and subscription settings. [`normalize_profile` and `normalize_options`](../custom_components/free_library_events/config.py) validate both UI and runtime reads. The WebCal token stays in options and is excluded from effective runtime config.
 
 Entry version 1 requires the current minor version, and older releases reject newer entries rather than rewriting them. For older shapes (per-branch booleans or combined settings), install a release that migrates them before upgrading.
 

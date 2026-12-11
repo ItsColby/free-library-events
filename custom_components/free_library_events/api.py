@@ -311,7 +311,7 @@ class LibraryClient:
                 branch,
                 age_category,
             )
-        except ValueError, TypeError:
+        except ValueError:
             raise LibraryApiError(SOURCE_ERROR_INVALID_FEED) from None
         except Exception:  # noqa: BLE001 - convert parser failures to a safe category
             raise LibraryApiError(SOURCE_ERROR_PARSE_FAILED) from None

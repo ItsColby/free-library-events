@@ -6,7 +6,7 @@ See the [architecture](architecture.md) for runtime boundaries and the [user gui
 
 The [Validate workflow](../.github/workflows/validate.yaml) defines the **Release gate**, including the [pre-push checks](../.pre-commit-config.yaml). [Upcoming Core](../.github/workflows/upcoming-core.yaml) is advisory and omits Hassfest and HACS because neither takes a Core version. [Dependabot auto-merge](../.github/workflows/dependabot-auto-merge.yaml) defines which updates can merge after required checks pass.
 
-Use public synthetic test inputs. Keep household recipients, profiles, subscription tokens, deployment routes, and operational records outside the repository. Review outgoing changes and release assets for private data and run the Gitleaks history scan. Gitleaks uses its default credential rules plus the [`.gitleaks.toml`](../.gitleaks.toml) rules for private paths, addresses, hostnames and non-example email addresses; it does not inspect ignored files or release assets, so a passing result does not prove that no private information exists.
+Use public synthetic test inputs. Keep household recipients, profiles, subscription tokens, deployment routes, and operational records outside the repository. Gitleaks runs in the pre-push hook and Validate with its default rules plus [`.gitleaks.toml`](../.gitleaks.toml), and it does not inspect ignored files or release assets, so a pass is not proof of no private data.
 
 ## Start with the affected contract
 

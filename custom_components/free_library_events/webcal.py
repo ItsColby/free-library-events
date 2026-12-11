@@ -99,8 +99,6 @@ class FreeLibraryEventsCalendarFeedView(HomeAssistantView):
         if entry is None:
             raise web.HTTPNotFound
         data = entry.runtime_data.data
-        if data is None:
-            raise web.HTTPServiceUnavailable(headers={"Retry-After": "300"})
 
         config = entry_config(entry.data, entry.options)
         last_modified = max(
