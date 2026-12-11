@@ -14,7 +14,8 @@ Use public synthetic test inputs. Keep household recipients, profiles, subscript
 | --- | --- |
 | RSS acquisition, taxonomy, coverage, retry, and diagnostics | [test_acquisition_ha.py](../tests/test_acquisition_ha.py) |
 | Config flows, entry compatibility and lifecycle, status, manual recovery, diagnostics, both calendars, and digest actions including image attachments | [test_integration_ha.py](../tests/test_integration_ha.py) |
-| Parsing, matching, identity, rendering, and digest response | [test_digest.py](../tests/test_digest.py) |
+| Age fit and audience wording | [test_age_fit.py](../tests/test_age_fit.py) |
+| Parsing, identity, rendering, and digest response | [test_digest.py](../tests/test_digest.py) |
 | Image download, attachment, and cleanup | [test_email_images.py](../tests/test_email_images.py) |
 | Public metadata, UI text, and the support floor in the Core test pin, [`hacs.json`](../hacs.json), and [README](../README.md) | [test_metadata.py](../tests/test_metadata.py) and the flow and render tests above |
 

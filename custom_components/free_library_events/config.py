@@ -134,12 +134,6 @@ def _normalize_integer(value: object, error: str) -> int:
     return int(value)
 
 
-def entry_options(entry_option_values: Mapping[str, Any]) -> dict[str, Any]:
-    """Return normalized options from the entry's options store."""
-
-    return normalize_options(entry_option_values)
-
-
 def updated_entry_options(
     current_options: Mapping[str, Any], normalized_options: Mapping[str, Any]
 ) -> dict[str, Any]:

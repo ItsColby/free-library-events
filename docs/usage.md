@@ -20,7 +20,7 @@ Matching runs locally against the age on each event date, so birthdays need no p
 | --- | --- |
 | **Strict** | The strongest matches from an explicit age range, a matching category, or age-specific wording. |
 | **Recommended** | Strict matches plus recognized inclusive wording and possible matches, such as an appropriate playgroup. |
-| **Broad** | Recommended matches plus general children's or family wording when stronger evidence does not exclude the event. |
+| **Broad** | Recommended matches plus years-only upper age limits for children under three (see below). |
 
 Even Broad excludes an explicitly incompatible age range. For children under three, recognized years-only upper limits of six or greater, such as “ages 6 and under,” receive a Broad rank even when the child meets the stated limit. An “and under” limit needs an age word or unit, such as “ages,” “children” or “months.” Titles marked canceled, cancelled, postponed, or rescheduled are excluded. See the [age-based source plan](architecture.md#acquisition-must-prove-its-horizon).
 

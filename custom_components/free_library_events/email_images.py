@@ -14,6 +14,7 @@ from email.mime.image import MIMEImage
 from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
+from typing import Literal
 from uuid import uuid4
 
 import aiohttp
@@ -74,7 +75,9 @@ class StoredImageBundle:
     source_url_to_cid: dict[str, str]
     paths: tuple[str, ...]
     run_directory: Path | None
-    source_url_to_layout: dict[str, str] = field(default_factory=dict)
+    source_url_to_layout: dict[str, Literal["side", "hero"]] = field(
+        default_factory=dict
+    )
 
 
 class _ImageDownloadError(ValueError):
@@ -106,7 +109,7 @@ def _image_dimensions(content: bytes) -> tuple[int, int] | None:
     return (width, height) if 0 < width <= 100_000 and 0 < height <= 100_000 else None
 
 
-def _image_layout(image: DownloadedImage) -> str:
+def _image_layout(image: DownloadedImage) -> Literal["side", "hero"]:
     if image.width and image.height and image.width / image.height >= 1.35:
         return "hero"
     return "side"
@@ -260,7 +263,7 @@ def store_downloaded_images(
     run_directory = root_directory / f"run-{uuid4().hex}"
     paths: list[str] = []
     source_url_to_cid: dict[str, str] = {}
-    source_url_to_layout: dict[str, str] = {}
+    source_url_to_layout: dict[str, Literal["side", "hero"]] = {}
     # Claim a fresh directory before rollback can remove anything. A name
     # collision or failed mkdir must never remove a pre-existing directory.
     run_directory.mkdir(parents=True)

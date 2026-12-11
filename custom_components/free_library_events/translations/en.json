@@ -64,7 +64,7 @@
           "scan_interval_seconds": "Automatic refresh interval (seconds)"
         },
         "data_description": {
-          "filter_mode": "Strict accepts the strongest matches from age ranges, library categories, or event wording. Recommended also accepts inclusive wording and possible matches. Broad additionally accepts general children’s or family wording. These rules help select events; they do not establish eligibility.",
+          "filter_mode": "Strict accepts the strongest matches from age ranges, library categories, or event wording. Recommended also accepts inclusive wording and possible matches. Broad additionally accepts early-childhood events with a years-only upper limit, such as “ages 6 and under.” These rules help select events; they do not establish eligibility.",
           "calendar_duration_minutes": "When an event has no parsed end time, calendar entries and Google Calendar links use this duration. Default: 60 minutes. This supplies an end time for the calendar; it does not establish the event’s actual duration.",
           "scan_interval_seconds": "Home Assistant fetches feeds every 21600 seconds (6 hours) by default. Refresh events and the digest action can request a fetch sooner. Subscription requests use cached events, and the subscribing app decides when to check again."
         }

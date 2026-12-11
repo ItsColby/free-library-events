@@ -24,7 +24,6 @@ from homeassistant.helpers.selector import (
 )
 
 from .config import (
-    entry_options,
     normalize_options,
     normalize_profile,
     updated_entry_options,
@@ -224,7 +223,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         # Stored options may omit defaults that setup already applied.
         current = {
             **entry.options,
-            **entry_options(entry.options),
+            **normalize_options(entry.options),
         }
         changed = {
             key
@@ -264,7 +263,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         del user_input
-        current = entry_options(self.config_entry.options)
+        current = normalize_options(self.config_entry.options)
         menu_options = ["behavior", "webcal"]
         if CONF_WEBCAL_TOKEN in current:
             menu_options.append("regenerate_webcal")
@@ -279,7 +278,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Edit filtering and timing controls."""
 
-        current = entry_options(self.config_entry.options)
+        current = normalize_options(self.config_entry.options)
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -306,7 +305,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
                 self._pending = None
                 return self.async_abort(reason="options_changed")
         else:
-            current = entry_options(self.config_entry.options)
+            current = normalize_options(self.config_entry.options)
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
@@ -333,7 +332,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         """Confirm invalidation and replace the private feed token."""
 
-        current = entry_options(self.config_entry.options)
+        current = normalize_options(self.config_entry.options)
         if CONF_WEBCAL_TOKEN not in current:
             return await self.async_step_webcal()
         if user_input is not None:
