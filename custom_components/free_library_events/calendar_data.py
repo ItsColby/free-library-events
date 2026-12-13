@@ -35,29 +35,16 @@ class LibraryCalendarItem:
     url: str
 
 
-_MEMO_LIMIT = 8
-# Retain the events tuple so its id cannot be reused while cached.
-_memo: dict[
-    tuple[int, date, str, int],
-    tuple[tuple[Event, ...], tuple[LibraryCalendarItem, ...]],
-] = {}
-
-
 def build_calendar_items(
     events: Iterable[Event], config: Mapping[str, object]
 ) -> tuple[LibraryCalendarItem, ...]:
-    """Project calendar items once per source snapshot and matching settings."""
+    """Project and sort the active events matching the calendar settings."""
 
     birth_date = date.fromisoformat(str(config[CONF_BIRTH_DATE]))
     filter_mode = str(config[CONF_FILTER_MODE])
     duration = int(str(config[CONF_CALENDAR_DURATION]))
-    snapshot = tuple(events)
-    key = id(snapshot), birth_date, filter_mode, duration
-    if (hit := _memo.get(key)) is not None:
-        return hit[1]
-
     items: list[LibraryCalendarItem] = []
-    for event in snapshot:
+    for event in events:
         if not event_matches(event, birth_date, filter_mode):
             continue
         start, end = event_calendar_span(event, duration)
@@ -89,8 +76,4 @@ def build_calendar_items(
                 url=details_url,
             )
         )
-    projected = tuple(sorted(items, key=lambda item: item.start))
-    if len(_memo) >= _MEMO_LIMIT:
-        del _memo[next(iter(_memo))]
-    _memo[key] = (snapshot, projected)
-    return projected
+    return tuple(sorted(items, key=lambda item: item.start))

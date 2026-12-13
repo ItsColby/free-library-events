@@ -57,13 +57,13 @@ from custom_components.free_library_events.diagnostics import (
 )
 from custom_components.free_library_events.model import BRANCHES, Branch
 from custom_components.free_library_events.sensor import _build_status_projection
-from tests.conftest import (
+from tests.support import (
     PROFILE_INPUT,
     make_config_entry,
     make_coordinator,
     make_event,
+    parsed_feed,
 )
-from tests.feed_support import parsed_feed
 
 ACQUISITION_PROFILE = PROFILE_INPUT | {CONF_BRANCHES: ["SWK"]}
 

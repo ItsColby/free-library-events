@@ -12,7 +12,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from pytest_homeassistant.common import MockConfigEntry
 
-from custom_components.free_library_events.api import LibraryClient
+from custom_components.free_library_events.api import BranchFeed, LibraryClient
 from custom_components.free_library_events.const import (
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
@@ -100,4 +100,16 @@ def make_coordinator(
 ) -> LibraryDataCoordinator:
     return LibraryDataCoordinator(
         hass, entry, client, branches, birth_date, timedelta(hours=6)
+    )
+
+
+def parsed_feed(*events: Event) -> BranchFeed:
+    """Return a complete, date-ordered synthetic publisher response."""
+
+    return BranchFeed(
+        events=events,
+        source_count=len(events),
+        parsed_count=len(events),
+        last_event_date=events[-1].event_date if events else None,
+        ordered=True,
     )

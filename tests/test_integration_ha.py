@@ -117,15 +117,15 @@ from custom_components.free_library_events.webcal import (
     render_icalendar,
     webcal_subscription_urls,
 )
-from tests.conftest import (
+from tests.support import (
     BEHAVIOR_INPUT,
     PROFILE_INPUT,
     USER_INPUT,
     make_config_entry,
     make_coordinator,
     make_event,
+    parsed_feed,
 )
-from tests.feed_support import parsed_feed
 
 LOCAL_TIME_ZONE = ZoneInfo("America/New_York")
 AFTER_REFRESH_COOLDOWN = timedelta(seconds=REQUEST_REFRESH_DEFAULT_COOLDOWN + 1)
@@ -1809,7 +1809,7 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
 
 
 @pytest.fixture
-def selection_calendar() -> LibraryCalendar:
+async def selection_calendar(hass: HomeAssistant) -> LibraryCalendar:
     """Three real source events, including one with a fallback duration."""
 
     events = tuple(
@@ -1828,14 +1828,13 @@ def selection_calendar() -> LibraryCalendar:
         )
         for hour in (10, 11, 12)
     )
-    calendar = LibraryCalendar.__new__(LibraryCalendar)
-    calendar._entry = types.SimpleNamespace(
-        data=USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}, options={}
+    entry = make_config_entry(data=USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"})
+    entry.add_to_hass(hass)
+    coordinator = make_coordinator(hass, entry, Mock(spec=LibraryClient))
+    coordinator.data = LibraryData(
+        events, {}, {}, {}, datetime(2026, 7, 22, tzinfo=UTC)
     )
-    calendar.coordinator = types.SimpleNamespace(
-        data=types.SimpleNamespace(events=events)
-    )
-    return calendar
+    return LibraryCalendar(entry, coordinator)
 
 
 @pytest.mark.parametrize(
@@ -1918,7 +1917,8 @@ async def test_calendar_overlaps_the_second_repeated_hour(
         start_time=time(1, 30),
         end_at=None,
     )
-    selection_calendar.coordinator.data.events = (event,)
+    coordinator = selection_calendar.coordinator
+    coordinator.data = replace(coordinator.data, events=(event,))
     second_115 = datetime(2026, 11, 1, 1, 15, tzinfo=LOCAL_TIME_ZONE, fold=1)
     second_130 = second_115.replace(minute=30)
     with patch(
@@ -1947,10 +1947,12 @@ async def test_calendar_overlaps_the_second_repeated_hour(
     assert "DTSTART:20261101T053000Z\r\nDTEND:20261101T063000Z\r\n" in webcal
 
 
-def test_calendar_classifies_each_snapshot_once(
+async def test_calendar_classifies_each_snapshot_once(
+    hass: HomeAssistant,
     selection_calendar: LibraryCalendar,
 ) -> None:
-    events = selection_calendar.coordinator.data.events
+    coordinator = selection_calendar.coordinator
+    events = coordinator.data.events
     with patch(
         "custom_components.free_library_events.matching.classify_event",
         wraps=classify_event,
@@ -1959,13 +1961,24 @@ def test_calendar_classifies_each_snapshot_once(
         assert selection_calendar._calendar_items() is first
         assert classify.call_count == len(events)
 
-        selection_calendar._entry.options = selection_calendar._entry.options | {
-            CONF_CALENDAR_DURATION: 45
-        }
-        assert selection_calendar._calendar_items() is not first
+        hass.config_entries.async_update_entry(
+            selection_calendar._entry, options={CONF_CALENDAR_DURATION: 45}
+        )
+        updated = selection_calendar._calendar_items()
+        assert updated[-1].end == first[-1].end - timedelta(minutes=15)
         assert classify.call_count == 2 * len(events)
 
-        selection_calendar.coordinator.data = types.SimpleNamespace(events=events[:2])
+        hass.config_entries.async_update_entry(
+            selection_calendar._entry,
+            options={CONF_CALENDAR_DURATION: 45, CONF_WEBCAL_NAME: "Updated calendar"},
+        )
+        renamed = selection_calendar._calendar_items()
+        assert renamed == updated
+        assert renamed is not updated
+        assert selection_calendar._calendar_items() is renamed
+        assert classify.call_count == 3 * len(events)
+
+        coordinator.data = replace(coordinator.data, events=events[:2])
         assert len(selection_calendar._calendar_items()) == 2
 
 
@@ -1979,7 +1992,8 @@ async def test_calendar_keeps_recurring_series_occurrences_distinct(
         end_at=None,
     )
     second = replace(first, event_date=date(2026, 7, 27))
-    selection_calendar.coordinator.data.events = (first, second)
+    coordinator = selection_calendar.coordinator
+    coordinator.data = replace(coordinator.data, events=(first, second))
 
     rendered = await selection_calendar.async_get_events(
         hass, datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 8, 1, tzinfo=UTC)
@@ -2047,11 +2061,12 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
         modality=modality,
     )
     profile = USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}
-    calendar = LibraryCalendar.__new__(LibraryCalendar)
-    calendar._entry = types.SimpleNamespace(data=profile, options={})
-    calendar.coordinator = types.SimpleNamespace(
-        data=types.SimpleNamespace(events=(event,))
+    entry = make_config_entry(data=profile)
+    coordinator = make_coordinator(hass, entry, Mock(spec=LibraryClient))
+    coordinator.data = LibraryData(
+        (event,), {}, {}, {}, datetime(2026, 7, 22, tzinfo=UTC)
     )
+    calendar = LibraryCalendar(entry, coordinator)
     ha_items = await calendar.async_get_events(
         hass, datetime(2026, 7, 1, tzinfo=UTC), datetime(2026, 8, 1, tzinfo=UTC)
     )

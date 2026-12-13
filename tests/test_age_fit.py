@@ -6,7 +6,7 @@ import unittest
 from datetime import date
 
 from custom_components.free_library_events import matching
-from tests.conftest import make_event
+from tests.support import make_event
 
 _INFANT_BIRTH = date(2025, 11, 17)
 _PROGRAM_DATE = date(2026, 7, 20)

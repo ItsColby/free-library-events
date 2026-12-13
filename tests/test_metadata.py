@@ -8,7 +8,8 @@ import re
 import tomllib
 import unittest
 from pathlib import Path
-from runpy import run_path
+
+from custom_components.free_library_events import const, digest, email_images
 
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components/free_library_events"
@@ -16,25 +17,6 @@ INTEGRATION = ROOT / "custom_components/free_library_events"
 
 def _json_file(path: Path) -> dict[str, object]:
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _module_constants(path: Path) -> dict[str, int]:
-    """Evaluate a module's integer constants without importing Home Assistant."""
-
-    constants: dict[str, int] = {}
-    for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if (
-            isinstance(node, ast.Assign)
-            and len(node.targets) == 1
-            and isinstance(node.targets[0], ast.Name)
-            and node.targets[0].id.startswith("MAX_")
-            and isinstance(node.value, (ast.Constant, ast.BinOp))
-        ):
-            constants[node.targets[0].id] = eval(  # noqa: S307
-                compile(ast.Expression(node.value), str(path), "eval"),
-                {"__builtins__": {}},
-            )
-    return constants
 
 
 def _exact_core_pin(group: str) -> str:
@@ -177,9 +159,10 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         self.assertEqual(set(), keys - translated)
 
     def test_copied_limits_match_their_constants(self) -> None:
-        namespace = run_path(str(INTEGRATION / "const.py"))
-        minutes = f"{namespace['MIN_CALENDAR_DURATION']} to {namespace['MAX_CALENDAR_DURATION']} minutes"
-        seconds = f"{namespace['MIN_SCAN_INTERVAL']} to {namespace['MAX_SCAN_INTERVAL']} seconds"
+        minutes = (
+            f"{const.MIN_CALENDAR_DURATION} to {const.MAX_CALENDAR_DURATION} minutes"
+        )
+        seconds = f"{const.MIN_SCAN_INTERVAL} to {const.MAX_SCAN_INTERVAL} seconds"
         translations = _json_file(INTEGRATION / "translations/en.json")
         errors = translations["options"]["error"]
         self.assertIn(minutes, errors["invalid_calendar_duration"])
@@ -187,22 +170,20 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         dash = chr(0x2013)
         usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
         self.assertIn(
-            f"{namespace['MIN_CALENDAR_DURATION']}{dash}{namespace['MAX_CALENDAR_DURATION']}",
+            f"{const.MIN_CALENDAR_DURATION}{dash}{const.MAX_CALENDAR_DURATION}",
             usage,
         )
         self.assertIn(
-            f"{namespace['MIN_SCAN_INTERVAL']}{dash}{namespace['MAX_SCAN_INTERVAL']}",
+            f"{const.MIN_SCAN_INTERVAL}{dash}{const.MAX_SCAN_INTERVAL}",
             usage,
         )
-        self.assertIn(f"1{dash}{namespace['MAX_WEBCAL_NAME_LENGTH']} c", usage)
-        images = _module_constants(INTEGRATION / "email_images.py")
-        digest = _module_constants(INTEGRATION / "digest.py")
+        self.assertIn(f"1{dash}{const.MAX_WEBCAL_NAME_LENGTH} c", usage)
         mib = 1024 * 1024
-        self.assertIn(f"{images['MAX_EMBEDDED_IMAGES']} unique images", usage)
-        self.assertIn(f"{images['MAX_IMAGE_BYTES'] // mib} MiB per image", usage)
-        self.assertIn(f"{images['MAX_TOTAL_IMAGE_BYTES'] // mib} MiB total", usage)
-        self.assertIn(f"{digest['MAX_DIGEST_HTML_BYTES']:,} HTML bytes", usage)
-        self.assertIn(f"{digest['MAX_EMAIL_EVENTS']} events", usage)
+        self.assertIn(f"{email_images.MAX_EMBEDDED_IMAGES} unique images", usage)
+        self.assertIn(f"{email_images.MAX_IMAGE_BYTES // mib} MiB per image", usage)
+        self.assertIn(f"{email_images.MAX_TOTAL_IMAGE_BYTES // mib} MiB total", usage)
+        self.assertIn(f"{digest.MAX_DIGEST_HTML_BYTES:,} HTML bytes", usage)
+        self.assertIn(f"{digest.MAX_EMAIL_EVENTS} events", usage)
 
     def test_translations_hold_no_unresolved_key_references(self) -> None:
         text = (INTEGRATION / "translations/en.json").read_text(encoding="utf-8")
