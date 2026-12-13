@@ -30,6 +30,7 @@ from .api import (
     source_error_category,
     source_error_description,
 )
+from .calendar_data import LibraryCalendarItem, build_calendar_items
 from .const import DOMAIN
 from .model import (
     AGE_CATEGORY_ORDER,
@@ -488,6 +489,27 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         self._notify_consecutive_failure_attempt = False
         self._attempt_listeners: set[Callable[[], None]] = set()
         self._refresh_completion: asyncio.Future[None] | None = None
+        self._calendar_projection: (
+            tuple[
+                tuple[Event, ...],
+                dict[str, object],
+                tuple[LibraryCalendarItem, ...],
+            ]
+            | None
+        ) = None
+
+    def calendar_items(
+        self, config: Mapping[str, object]
+    ) -> tuple[LibraryCalendarItem, ...]:
+        """Reuse the current event projection for both calendar consumers."""
+
+        events = self.data.events
+        cached = self._calendar_projection
+        if cached is not None and cached[0] is events and cached[1] == config:
+            return cached[2]
+        items = build_calendar_items(events, config)
+        self._calendar_projection = events, dict(config), items
+        return items
 
     async def async_config_entry_first_refresh(self) -> None:
         """Leave setup retries with Core, which ignores coordinator retry_after."""

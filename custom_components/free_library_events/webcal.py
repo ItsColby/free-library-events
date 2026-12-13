@@ -17,7 +17,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.http import KEY_HASS, HomeAssistantView
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
-from .calendar_data import LibraryCalendarItem, build_calendar_items
+from .calendar_data import LibraryCalendarItem
 from .config import entry_config
 from .const import (
     CONF_PUBLISH_WEBCAL,
@@ -98,15 +98,15 @@ class FreeLibraryEventsCalendarFeedView(HomeAssistantView):
         entry = _loaded_entry_for_token(hass, token)
         if entry is None:
             raise web.HTTPNotFound
-        data = entry.runtime_data.data
+        coordinator = entry.runtime_data
 
         config = entry_config(entry.data, entry.options)
         last_modified = max(
-            _as_utc_second(data.fetched_at),
+            _as_utc_second(coordinator.data.fetched_at),
             _as_utc_second(entry.modified_at),
         )
         body = render_icalendar(
-            build_calendar_items(data.events, config),
+            coordinator.calendar_items(config),
             fetched_at=last_modified,
             refresh_seconds=int(config[CONF_SCAN_INTERVAL]),
             calendar_name=str(config[CONF_WEBCAL_NAME]),

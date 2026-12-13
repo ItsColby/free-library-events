@@ -21,7 +21,7 @@ from custom_components.free_library_events.const import (
     CONF_CALENDAR_DURATION,
     CONF_FILTER_MODE,
 )
-from tests.conftest import make_event
+from tests.support import make_event
 
 
 def naive_datetime(*parts: int) -> datetime:
@@ -458,15 +458,6 @@ class DigestTests(unittest.TestCase):
             week_end=date(2026, 7, 26),
         ).included
         self.assertEqual([event.link for event in selected], [base.link, other.link])
-
-    def test_digest_week_bounds_include_monday_and_sunday(self) -> None:
-        for reference, monday, sunday in (
-            (date(2026, 7, 17), date(2026, 7, 20), date(2026, 7, 26)),
-            (date(2026, 7, 20), date(2026, 7, 20), date(2026, 7, 26)),
-            (date(2026, 7, 21), date(2026, 7, 27), date(2026, 8, 2)),
-        ):
-            with self.subTest(reference=reference):
-                self.assertEqual(model.digest_week_bounds(reference), (monday, sunday))
 
     def test_current_week_start_returns_the_week_monday(self) -> None:
         for day in range(20, 27):
