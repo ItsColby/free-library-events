@@ -17,11 +17,10 @@ from .email_render import (
     render_plain_text,
     subject_week_range,
 )
-from .matching import classify_event, include_fit
+from .matching import matching_fit
 from .model import (
     Branch,
     Event,
-    FitRank,
     digest_week_bounds,
     event_identity,
     event_is_active,
@@ -54,11 +53,11 @@ def select_digest_events(
         if week_start <= event.event_date <= week_end and event_is_active(event)
     ]
     rank_order = {"best": 0, "good": 1, "possible": 2, "broad": 3}
-    included: list[tuple[Event, FitRank]] = []
-    for event in weekly_events:
-        fit = classify_event(event, birth_date)
-        if include_fit(fit, filter_mode):
-            included.append((event, fit))
+    included = [
+        (event, fit)
+        for event in weekly_events
+        if (fit := matching_fit(event, birth_date, filter_mode)) is not None
+    ]
     included.sort(
         key=lambda item: (
             item[0].starts_at,

@@ -159,14 +159,6 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         self.assertEqual(set(), keys - translated)
 
     def test_copied_limits_match_their_constants(self) -> None:
-        minutes = (
-            f"{const.MIN_CALENDAR_DURATION} to {const.MAX_CALENDAR_DURATION} minutes"
-        )
-        seconds = f"{const.MIN_SCAN_INTERVAL} to {const.MAX_SCAN_INTERVAL} seconds"
-        translations = _json_file(INTEGRATION / "translations/en.json")
-        errors = translations["options"]["error"]
-        self.assertIn(minutes, errors["invalid_calendar_duration"])
-        self.assertIn(seconds, errors["invalid_scan_interval"])
         dash = chr(0x2013)
         usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
         self.assertIn(

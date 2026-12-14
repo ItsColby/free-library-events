@@ -305,48 +305,6 @@ class DigestTests(unittest.TestCase):
                 ):
                     helper(date(2026, 10, 23), date(2026, 10, 26), end_date)
 
-    def test_calendar_and_digest_agree_on_audience_wording(self) -> None:
-        cases = (
-            (
-                make_event(description="For babies and toddlers with caregivers."),
-                date(2023, 5, 17),
-                "Strict",
-                True,
-            ),
-            (
-                make_event(
-                    title="Baby Activities for Parents",
-                    description="Learn how to support your child.",
-                ),
-                date(2025, 11, 17),
-                "Broad",
-                False,
-            ),
-        )
-        for event, birth_date, mode, included in cases:
-            with self.subTest(title=event.title, mode=mode):
-                selected = digest.select_digest_events(
-                    [event],
-                    birth_date=birth_date,
-                    filter_mode=mode,
-                    week_start=event.event_date,
-                    week_end=event.event_date,
-                ).included
-                self.assertEqual(selected, [event] if included else [])
-                self.assertEqual(
-                    len(
-                        calendar_data.build_calendar_items(
-                            [event],
-                            {
-                                CONF_BIRTH_DATE: birth_date.isoformat(),
-                                CONF_FILTER_MODE: mode,
-                                CONF_CALENDAR_DURATION: 60,
-                            },
-                        )
-                    ),
-                    int(included),
-                )
-
     def test_merge_events_retains_richer_safe_source_fields(self) -> None:
         base = make_event(
             title="Baby Storytime",

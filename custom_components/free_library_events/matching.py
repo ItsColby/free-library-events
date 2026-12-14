@@ -303,9 +303,16 @@ def include_fit(fit: FitRank, filter_mode: str) -> bool:
     return fit in FILTER_MODE_FITS[filter_mode]
 
 
+def matching_fit(event: Event, birth_date: date, filter_mode: str) -> FitRank | None:
+    """Return the age fit of an active event the filter includes, else None."""
+
+    if not event_is_active(event):
+        return None
+    fit = classify_event(event, birth_date)
+    return fit if include_fit(fit, filter_mode) else None
+
+
 def event_matches(event: Event, birth_date: date, filter_mode: str) -> bool:
     """Return whether an active event passes the configured age filter."""
 
-    return event_is_active(event) and include_fit(
-        classify_event(event, birth_date), filter_mode
-    )
+    return matching_fit(event, birth_date, filter_mode) is not None
