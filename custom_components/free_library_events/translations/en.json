@@ -78,7 +78,7 @@
         },
         "data_description": {
           "publish_webcal": "Disabled initially. Enabling shows the URL for review before the final save. Saving with this switched off removes the access token and disables the URL; copies already held by calendar apps can remain.",
-          "webcal_name": "Use 1–80 characters for the name supplied in the feed. A calendar app may display a subscriber’s own name instead."
+          "webcal_name": "Use 1–{max_webcal_name} characters for the name supplied in the feed. A calendar app may display a subscriber’s own name instead."
         }
       },
       "regenerate_webcal": {
@@ -92,9 +92,9 @@
     },
     "error": {
       "invalid_filter_mode": "Choose Strict, Recommended, or Broad.",
-      "invalid_calendar_duration": "Enter a whole number from 15 to 240 minutes.",
-      "invalid_scan_interval": "Enter a whole number from 900 to 86400 seconds.",
-      "invalid_webcal_name": "Enter a calendar name of 1–80 characters without control characters.",
+      "invalid_calendar_duration": "Enter a whole number from {min_calendar_duration} to {max_calendar_duration} minutes.",
+      "invalid_scan_interval": "Enter a whole number from {min_scan_interval} to {max_scan_interval} seconds.",
+      "invalid_webcal_name": "Enter a calendar name of 1–{max_webcal_name} characters without control characters.",
       "webcal_url_unavailable": "No Home Assistant address is available for the subscription URL. Set an internal or external Home Assistant URL, then reopen these settings.",
       "invalid_config": "Review the values in this form and try saving again."
     },

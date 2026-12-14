@@ -42,6 +42,7 @@ from .const import (
     DOMAIN,
     MAX_CALENDAR_DURATION,
     MAX_SCAN_INTERVAL,
+    MAX_WEBCAL_NAME_LENGTH,
     MIN_CALENDAR_DURATION,
     MIN_SCAN_INTERVAL,
     NAME,
@@ -210,6 +211,16 @@ _MISSING = object()
 type _EntryOwner = tuple[dict[str, Any], dict[str, Any]]
 
 
+# The option error texts in translations/en.json name these limits.
+_LIMIT_PLACEHOLDERS = {
+    "min_calendar_duration": str(MIN_CALENDAR_DURATION),
+    "max_calendar_duration": str(MAX_CALENDAR_DURATION),
+    "min_scan_interval": str(MIN_SCAN_INTERVAL),
+    "max_scan_interval": str(MAX_SCAN_INTERVAL),
+    "max_webcal_name": str(MAX_WEBCAL_NAME_LENGTH),
+}
+
+
 class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     """Manage optional behavior and calendar publication."""
 
@@ -292,6 +303,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             step_id="behavior",
             data_schema=_behavior_schema({**current, **(user_input or {})}),
             errors=errors,
+            description_placeholders=_LIMIT_PLACEHOLDERS,
         )
 
     async def async_step_webcal(
@@ -324,7 +336,10 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             step_id="webcal",
             data_schema=_webcal_schema({**current, **(user_input or {})}),
             errors=errors,
-            description_placeholders=self._webcal_placeholders(current),
+            description_placeholders={
+                **self._webcal_placeholders(current),
+                **_LIMIT_PLACEHOLDERS,
+            },
         )
 
     async def async_step_regenerate_webcal(
@@ -365,7 +380,10 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
                 step_id="webcal",
                 data_schema=_webcal_schema(pending_options),
                 errors={"base": "webcal_url_unavailable"},
-                description_placeholders={"webcal_status": _WEBCAL_URL_UNAVAILABLE},
+                description_placeholders={
+                    "webcal_status": _WEBCAL_URL_UNAVAILABLE,
+                    **_LIMIT_PLACEHOLDERS,
+                },
             )
         return self.async_show_form(
             step_id="webcal_url",

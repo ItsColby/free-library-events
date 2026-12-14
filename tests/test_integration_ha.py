@@ -83,6 +83,11 @@ from custom_components.free_library_events.const import (
     CONF_WEBCAL_TOKEN,
     CONFIG_ENTRY_MINOR_VERSION,
     DOMAIN,
+    MAX_CALENDAR_DURATION,
+    MAX_SCAN_INTERVAL,
+    MAX_WEBCAL_NAME_LENGTH,
+    MIN_CALENDAR_DURATION,
+    MIN_SCAN_INTERVAL,
     SERVICE_RENDER_DIGEST,
 )
 from custom_components.free_library_events.coordinator import LibraryData
@@ -435,6 +440,55 @@ async def test_webcal_preview_rejects_competing_update(
         async_reload.assert_not_awaited()
 
 
+@pytest.mark.parametrize(
+    ("step", "user_input", "error", "limits"),
+    (
+        (
+            "behavior",
+            BEHAVIOR_INPUT | {CONF_CALENDAR_DURATION: 60.5},
+            "invalid_calendar_duration",
+            f"{MIN_CALENDAR_DURATION} to {MAX_CALENDAR_DURATION} minutes",
+        ),
+        (
+            "behavior",
+            BEHAVIOR_INPUT | {CONF_SCAN_INTERVAL: 900.5},
+            "invalid_scan_interval",
+            f"{MIN_SCAN_INTERVAL} to {MAX_SCAN_INTERVAL} seconds",
+        ),
+        (
+            "webcal",
+            {CONF_PUBLISH_WEBCAL: False, CONF_WEBCAL_NAME: " "},
+            "invalid_webcal_name",
+            f"1\N{EN DASH}{MAX_WEBCAL_NAME_LENGTH} characters",
+        ),
+    ),
+)
+async def test_options_error_text_states_the_limits_from_the_constants(
+    hass: HomeAssistant,
+    step: str,
+    user_input: dict[str, Any],
+    error: str,
+    limits: str,
+) -> None:
+    entry = make_config_entry(data=PROFILE_INPUT, options=BEHAVIOR_INPUT)
+    entry.add_to_hass(hass)
+
+    result = await _open_options_step(hass, entry, step)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input
+    )
+
+    assert result["errors"] == {"base": error}
+    translations = await async_get_translations(hass, "en", "options", [DOMAIN])
+    text = translations[f"component.{DOMAIN}.options.error.{error}"]
+    assert limits in text.format_map(result["description_placeholders"])
+    if step == "webcal":
+        helper = translations[
+            f"component.{DOMAIN}.options.step.webcal.data_description.webcal_name"
+        ]
+        assert limits in helper.format_map(result["description_placeholders"])
+
+
 @pytest.mark.parametrize("publish", (True, False), ids=("enable", "disable"))
 async def test_options_flow_with_no_webcal_url(
     hass: HomeAssistant, publish: bool
@@ -467,6 +521,13 @@ async def test_options_flow_with_no_webcal_url(
         assert result["type"] is FlowResultType.FORM
         assert result["step_id"] == "webcal"
         assert result["errors"] == {"base": "webcal_url_unavailable"}
+        translations = await async_get_translations(hass, "en", "options", [DOMAIN])
+        helper = translations[
+            f"component.{DOMAIN}.options.step.webcal.data_description.webcal_name"
+        ]
+        assert str(MAX_WEBCAL_NAME_LENGTH) in helper.format_map(
+            result["description_placeholders"]
+        )
         assert entry.options == options
     else:
         assert result["type"] is FlowResultType.CREATE_ENTRY

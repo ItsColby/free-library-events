@@ -507,6 +507,45 @@ class AgeFitTests(unittest.TestCase):
     def test_broad_fit_is_excluded_in_recommended_mode(self) -> None:
         self.assertFalse(matching.include_fit("broad", "Recommended"))
 
+    def test_matching_fit_is_the_fit_of_an_active_event_the_filter_includes(
+        self,
+    ) -> None:
+        cases = (
+            (
+                make_event(description="For babies and toddlers with caregivers."),
+                date(2023, 5, 17),
+                "Strict",
+                "best",
+            ),
+            (
+                make_event(
+                    title="Baby Activities for Parents",
+                    description="Learn how to support your child.",
+                ),
+                date(2025, 11, 17),
+                "Broad",
+                None,
+            ),
+            (
+                make_event(
+                    title="Cancelled: Baby Storytime",
+                    description="For babies and toddlers with caregivers.",
+                ),
+                date(2023, 5, 17),
+                "Broad",
+                None,
+            ),
+        )
+        for event, birth_date, mode, expected in cases:
+            with self.subTest(title=event.title, mode=mode):
+                self.assertEqual(
+                    matching.matching_fit(event, birth_date, mode), expected
+                )
+                self.assertIs(
+                    matching.event_matches(event, birth_date, mode),
+                    expected is not None,
+                )
+
     def test_children_number_range_without_age_words_or_units_has_no_age_fit(
         self,
     ) -> None:
