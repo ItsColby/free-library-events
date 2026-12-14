@@ -13,7 +13,7 @@ CONF_FILTER_MODE = "filter_mode"
 CONF_CALENDAR_DURATION = "calendar_duration_minutes"
 CONF_SCAN_INTERVAL = "scan_interval_seconds"
 CONF_PUBLISH_WEBCAL = "publish_webcal"
-CONF_WEBCAL_TOKEN = "webcal_token"
+CONF_WEBCAL_TOKEN = "webcal_token"  # noqa: S105
 CONF_WEBCAL_NAME = "webcal_name"
 
 DEFAULT_FILTER_MODE = "Recommended"
