@@ -78,7 +78,7 @@
         },
         "data_description": {
           "publish_webcal": "Disabled initially. Enabling shows the URL for review before the final save. Saving with this switched off removes the access token and disables the URL; copies already held by calendar apps can remain.",
-          "webcal_name": "Use 1–80 characters for the name supplied in the feed. A calendar app may display a subscriber’s own name instead."
+          "webcal_name": "Use 1–{max_webcal_name} characters for the name supplied in the feed. A calendar app may display a subscriber’s own name instead."
         }
       },
       "regenerate_webcal": {

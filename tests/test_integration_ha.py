@@ -482,6 +482,11 @@ async def test_options_error_text_states_the_limits_from_the_constants(
     translations = await async_get_translations(hass, "en", "options", [DOMAIN])
     text = translations[f"component.{DOMAIN}.options.error.{error}"]
     assert limits in text.format_map(result["description_placeholders"])
+    if step == "webcal":
+        helper = translations[
+            f"component.{DOMAIN}.options.step.webcal.data_description.webcal_name"
+        ]
+        assert limits in helper.format_map(result["description_placeholders"])
 
 
 @pytest.mark.parametrize("publish", (True, False), ids=("enable", "disable"))
@@ -516,6 +521,13 @@ async def test_options_flow_with_no_webcal_url(
         assert result["type"] is FlowResultType.FORM
         assert result["step_id"] == "webcal"
         assert result["errors"] == {"base": "webcal_url_unavailable"}
+        translations = await async_get_translations(hass, "en", "options", [DOMAIN])
+        helper = translations[
+            f"component.{DOMAIN}.options.step.webcal.data_description.webcal_name"
+        ]
+        assert str(MAX_WEBCAL_NAME_LENGTH) in helper.format_map(
+            result["description_placeholders"]
+        )
         assert entry.options == options
     else:
         assert result["type"] is FlowResultType.CREATE_ENTRY

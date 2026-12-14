@@ -380,7 +380,10 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
                 step_id="webcal",
                 data_schema=_webcal_schema(pending_options),
                 errors={"base": "webcal_url_unavailable"},
-                description_placeholders={"webcal_status": _WEBCAL_URL_UNAVAILABLE},
+                description_placeholders={
+                    "webcal_status": _WEBCAL_URL_UNAVAILABLE,
+                    **_LIMIT_PLACEHOLDERS,
+                },
             )
         return self.async_show_form(
             step_id="webcal_url",
