@@ -365,6 +365,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         return self.async_show_form(
             step_id="routes",
             data_schema=probatio.Schema(fields),
+            description_placeholders={"account_url": "https://account.heigit.org/"},
             errors=errors,
         )
 

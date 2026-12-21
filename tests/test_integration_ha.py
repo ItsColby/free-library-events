@@ -279,6 +279,10 @@ async def test_route_key_preview_and_removal(
     key = "synthetic-key"
     result = await _open_options_step(hass, entry, "routes")
     assert result["data_schema"].schema[CONF_API_KEY].config["type"] == "password"
+    translations = await async_get_translations(hass, "en", "options", {DOMAIN})
+    description = translations[f"component.{DOMAIN}.options.step.routes.description"]
+    rendered = description.format_map(result["description_placeholders"])
+    assert "](https://account.heigit.org/)" in rendered
     result = await manager.async_configure(result["flow_id"], {CONF_API_KEY: " "})
     assert result["errors"] == {CONF_API_KEY: "invalid_key"}
     assert aioclient_mock.call_count == 0

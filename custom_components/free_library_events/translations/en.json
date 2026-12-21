@@ -64,7 +64,7 @@
       },
       "routes": {
         "title": "Route distances",
-        "description": "Enter a [free HeiGIT key](https://account.heigit.org/) to preview walking and driving distances. Opening the preview or Library branches with a key sends your Home Assistant home coordinates and every branch location to openrouteservice. Save the branch list to keep the key.",
+        "description": "Enter a [free HeiGIT key]({account_url}) to preview walking and driving distances. Opening the preview or Library branches with a key sends your Home Assistant home coordinates and every branch location to openrouteservice. Save the branch list to keep the key.",
         "data": {
           "api_key": "Openrouteservice API key",
           "remove_key": "Remove the saved key and turn off distances"
