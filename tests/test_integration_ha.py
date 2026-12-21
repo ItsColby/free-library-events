@@ -23,7 +23,7 @@ from homeassistant.config_entries import (
     ConfigEntryState,
     ConfigFlowResult,
 )
-from homeassistant.const import STATE_UNAVAILABLE
+from homeassistant.const import CONF_API_KEY, STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
@@ -169,62 +169,62 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
     assert result["options"] == {CONF_BRANCHES: ["LBH"]}
 
 
-def _search_area(code: str, radius: int) -> dict[str, Any]:
-    branch = BRANCHES[code]
-    return {
-        "location": {
-            "latitude": branch.latitude,
-            "longitude": branch.longitude,
-            "radius": radius,
-        }
-    }
+_MATRIX = "https://api.heigit.org/openrouteservice/v2/matrix"
+
+
+def _distances(**values):
+    return {"distances": [[values.get(code, 9500) for code in BRANCHES]]}
 
 
 @pytest.mark.parametrize(
-    "units,central_distance",
-    [(US_CUSTOMARY_SYSTEM, "0.7 mi"), (METRIC_SYSTEM, "1.1 km")],
+    "units,expected",
+    [
+        (US_CUSTOMARY_SYSTEM, "Walk 0.8 mi · Drive 1.0 mi"),
+        (METRIC_SYSTEM, "Walk 1.2 km · Drive 1.6 km"),
+    ],
 )
-async def test_branch_map_orders_by_pin_and_preserves_both_groups(
-    hass: HomeAssistant, units, central_distance: str
+async def test_branch_picker_uses_home_and_keeps_selection(
+    hass: HomeAssistant, aioclient_mock, units, expected: str
 ) -> None:
-    entry = make_config_entry(options={CONF_BRANCHES: ["AND", "CEN"]})
+    key = "synthetic-key"
+    entry = make_config_entry(
+        options={CONF_BRANCHES: ["AND", "CEN"], CONF_API_KEY: key}
+    )
     entry.add_to_hass(hass)
     hass.config.units = units
-    manager = hass.config_entries.options
+    aioclient_mock.post(
+        f"{_MATRIX}/foot-walking", json=_distances(PCI=1249, CEN=1248, AND=None)
+    )
+    aioclient_mock.post(
+        f"{_MATRIX}/driving-car", json=_distances(PCI=1000, CEN=1632, AND=0)
+    )
     result = await _open_options_step(hass, entry, "branches")
-    assert result["last_step"] is False
-    schema = result["data_schema"]
-    assert schema.schema["location"].config["radius"]
-    home = schema({})["location"]
-    assert home["latitude"] == hass.config.latitude
-    assert home["longitude"] == hass.config.longitude
-    assert home["radius"] > 0
-    for radius in (0, -1):
-        result = await manager.async_configure(
-            result["flow_id"], _search_area("PCI", radius)
-        )
-        assert result["errors"] == {"base": "invalid_radius"}
-        assert (
-            result["data_schema"]({})["location"]["latitude"]
-            == BRANCHES["PCI"].latitude
-        )
-
-    result = await manager.async_configure(result["flow_id"], _search_area("PCI", 1300))
-    assert result["step_id"] == "review_branches"
     assert result["last_step"] is True
     schema = result["data_schema"]
-    nearby = schema.schema[CONF_BRANCHES].config
-    assert nearby["mode"] == "list" and nearby["multiple"]
-    assert [item["value"] for item in nearby["options"]] == ["PCI", "CEN"]
+    config = schema.schema[CONF_BRANCHES].config
+    assert config["mode"] == "list" and config["multiple"]
+    choices = config["options"]
+    assert [item["value"] for item in choices[:2]] == ["CEN", "PCI"]
+    assert len(choices) == len(BRANCHES)
+    assert {item["value"] for item in choices} == set(BRANCHES)
     assert (
-        nearby["options"][1]["label"] == f"Parkway Central Library · {central_distance}"
+        " ".join(choices[0]["label"].split()) == f"Parkway Central Library · {expected}"
     )
-    other = schema.schema["other_branches"].config
-    assert {item["value"] for item in other["options"]} == set(BRANCHES) - {
-        "PCI",
-        "CEN",
-    }
-    assert schema({}) == {CONF_BRANCHES: ["CEN"], "other_branches": ["AND"]}
+    assert choices[-1]["value"] == "AND"
+    assert "Walk — · Drive 0.0" in " ".join(choices[-1]["label"].split())
+    assert schema({}) == {CONF_BRANCHES: ["AND", "CEN"]}
+    assert aioclient_mock.call_count == 2
+    for _, url, body, headers in aioclient_mock.mock_calls:
+        assert headers["Authorization"] == key and not url.query
+        assert body["sources"] == [0] and body["metrics"] == ["distance"]
+        assert body["locations"][0] == [hass.config.longitude, hass.config.latitude]
+        destinations = [body["locations"][i] for i in body["destinations"]]
+        assert destinations == [[b.longitude, b.latitude] for b in BRANCHES.values()]
+    manager = hass.config_entries.options
+    result = await manager.async_configure(result["flow_id"], {CONF_BRANCHES: []})
+    assert result["errors"] == {"base": "branch_required"}
+    assert result["data_schema"].schema[CONF_BRANCHES].config == config
+    assert aioclient_mock.call_count == 2
     with patch.object(
         hass.config_entries, "async_reload", new_callable=AsyncMock
     ) as reload_entry:
@@ -233,28 +233,122 @@ async def test_branch_map_orders_by_pin_and_preserves_both_groups(
         reload_entry.assert_not_awaited()
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options[CONF_BRANCHES] == ["AND", "CEN"]
-    assert entry.options.keys().isdisjoint({"location", "other_branches", "radius"})
+    assert entry.options[CONF_API_KEY] == key
+    assert set(entry.options) <= set(BEHAVIOR_INPUT) | {
+        CONF_API_KEY,
+        CONF_PUBLISH_WEBCAL,
+        CONF_WEBCAL_NAME,
+    }
     assert entry.data == PROFILE_INPUT
 
 
 @pytest.mark.parametrize(
-    "radius,field", [(1, "other_branches"), (100000, CONF_BRANCHES)]
+    "walking",
+    [
+        {"status": 403},
+        {"status": 429},
+        {"exc": TimeoutError()},
+        {"text": "invalid"},
+        {"json": {"distances": [[1]]}},
+        {"text": " " * 65536 + json.dumps(_distances())},
+    ],
 )
-async def test_branch_map_omits_empty_groups(
-    hass: HomeAssistant, radius: int, field: str
+async def test_missing_walks_never_hide_driving_or_shift_destinations(
+    hass: HomeAssistant, aioclient_mock, walking
 ) -> None:
+    entry = make_config_entry(options={CONF_API_KEY: "test-key"})
+    entry.add_to_hass(hass)
+    aioclient_mock.post(f"{_MATRIX}/foot-walking", **walking)
+    aioclient_mock.post(
+        f"{_MATRIX}/driving-car", json=_distances(AND=-4, PCI=True, CEN=1900)
+    )
+    result = await _open_options_step(hass, entry, "branches")
+    choices = result["data_schema"].schema[CONF_BRANCHES].config["options"]
+    labels = {item["value"]: " ".join(item["label"].split()) for item in choices}
+    assert list(labels) == list(BRANCHES)
+    assert "Walk — · Drive 1.9 km" in labels["CEN"]
+    assert all("Walk — · Drive —" in labels[code] for code in ("AND", "PCI"))
+
+
+async def test_route_key_preview_and_removal(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    entry = make_config_entry(options={"future": True})
+    entry.add_to_hass(hass)
+    manager = hass.config_entries.options
+    key = "synthetic-key"
+    result = await _open_options_step(hass, entry, "routes")
+    assert result["data_schema"].schema[CONF_API_KEY].config["type"] == "password"
+    result = await manager.async_configure(result["flow_id"], {CONF_API_KEY: " "})
+    assert result["errors"] == {CONF_API_KEY: "invalid_key"}
+    assert aioclient_mock.call_count == 0
+    aioclient_mock.post(f"{_MATRIX}/foot-walking", json=_distances())
+    aioclient_mock.post(f"{_MATRIX}/driving-car", json=_distances())
+    result = await manager.async_configure(result["flow_id"], {CONF_API_KEY: key})
+    assert result["step_id"] == "branches"
+    assert CONF_API_KEY not in entry.options
+    assert key not in repr(result["description_placeholders"])
+    with patch.object(
+        hass.config_entries, "async_reload", new_callable=AsyncMock
+    ) as reload_entry:
+        result = await manager.async_configure(
+            result["flow_id"], result["data_schema"]({})
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert entry.options[CONF_API_KEY] == key
+        assert CONF_API_KEY not in entry_config(entry.data, entry.options)
+        result = await _open_options_step(hass, entry, "routes")
+        assert CONF_API_KEY not in result["data_schema"]({})
+        await manager.async_configure(result["flow_id"], {"remove_key": True})
+        await hass.async_block_till_done()
+        reload_entry.assert_not_awaited()
+    assert CONF_API_KEY not in entry.options
+    assert entry.options["future"]
+    assert aioclient_mock.call_count == 2
+
+
+async def test_failed_key_replacement_preserves_existing_key_and_picker(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    entry = make_config_entry(options={CONF_API_KEY: "old-key"})
+    entry.add_to_hass(hass)
+    aioclient_mock.post(f"{_MATRIX}/foot-walking", status=401)
+    aioclient_mock.post(f"{_MATRIX}/driving-car", status=503)
+    result = await _open_options_step(hass, entry, "routes")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_API_KEY: "bad-key"}
+    )
+    assert result["errors"] == {"base": "routes_unavailable"}
+    assert entry.options[CONF_API_KEY] == "old-key"
+    hass.config_entries.options.async_abort(result["flow_id"])
+    result = await _open_options_step(hass, entry, "branches")
+    schema = result["data_schema"]
+    assert [
+        item["label"] for item in schema.schema[CONF_BRANCHES].config["options"]
+    ] == [b.name for b in BRANCHES.values()]
+    assert schema({})[CONF_BRANCHES] == entry.options[CONF_BRANCHES]
+    assert "unavailable" in result["description_placeholders"]["routes"]
+
+
+async def test_route_lookup_aborts_on_concurrent_change(hass: HomeAssistant) -> None:
     entry = make_config_entry()
     entry.add_to_hass(hass)
-    result = await _open_options_step(hass, entry, "branches")
-    area = _search_area("PCI", radius)
-    area["location"]["latitude"] += 0.001
-    result = await hass.config_entries.options.async_configure(result["flow_id"], area)
-    schema = result["data_schema"]
-    assert list(schema.schema) == [field]
-    assert {item["value"] for item in schema.schema[field].config["options"]} == set(
-        BRANCHES
-    )
-    assert set(schema({})[field]) == set(entry.options[CONF_BRANCHES])
+    result = await _open_options_step(hass, entry, "routes")
+    updated = {CONF_BRANCHES: ["WYO"]}
+
+    async def update(*_):
+        hass.config_entries.async_update_entry(entry, options=updated)
+        return {"CEN": 1.0}, {}
+
+    with patch(
+        "custom_components.free_library_events.config_flow.async_branch_routes",
+        side_effect=update,
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_API_KEY: "new-key"}
+        )
+    assert result["reason"] == "options_changed"
+    assert entry.options == updated
 
 
 async def test_branch_review_does_not_overwrite_a_newer_selection(
@@ -264,7 +358,6 @@ async def test_branch_review_does_not_overwrite_a_newer_selection(
     entry.add_to_hass(hass)
     manager = hass.config_entries.options
     result = await _open_options_step(hass, entry, "branches")
-    result = await manager.async_configure(result["flow_id"], _search_area("PCI", 1300))
     updated = {CONF_BRANCHES: ["WYO"]}
     hass.config_entries.async_update_entry(entry, options=updated)
     with patch.object(
@@ -308,21 +401,15 @@ async def test_branch_change_reloads_only_selected_feeds(
         assert {call.args[0].code for call in feeds.await_args_list} == {"PCI"}
         feeds.reset_mock()
         result = await _open_options_step(hass, entry, "branches")
+        assert result["data_schema"]({}) == {CONF_BRANCHES: ["PCI"]}
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], _search_area("AND", 1000)
-        )
-        assert result["data_schema"]({}) == {
-            CONF_BRANCHES: [],
-            "other_branches": ["PCI"],
-        }
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {CONF_BRANCHES: [], "other_branches": []}
+            result["flow_id"], {CONF_BRANCHES: []}
         )
         assert result["errors"] == {"base": "branch_required"}
         assert entry.options[CONF_BRANCHES] == ["PCI"]
         feeds.assert_not_awaited()
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {CONF_BRANCHES: ["AND"], "other_branches": ["WYO"]}
+            result["flow_id"], {CONF_BRANCHES: ["AND", "WYO"]}
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()
@@ -433,7 +520,7 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "init"
-    assert result["menu_options"] == ["branches", "behavior", "webcal"]
+    assert result["menu_options"] == ["branches", "routes", "behavior", "webcal"]
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "webcal"}
@@ -481,6 +568,7 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
     assert result["type"] is FlowResultType.MENU
     assert result["menu_options"] == [
         "branches",
+        "routes",
         "behavior",
         "webcal",
         "regenerate_webcal",
@@ -1392,7 +1480,7 @@ async def test_failed_setup_releases_runtime_and_platforms_before_retry(
 async def test_setup_entities_action_and_redacted_diagnostics(
     hass: HomeAssistant,
 ) -> None:
-    entry = make_config_entry()
+    entry = make_config_entry(options={CONF_API_KEY: "private-routing-key"})
     entry.add_to_hass(hass)
     image_url = "https://libwww.freelibrary.org/images/storytime.png"
     fallback_url = "https://libwww.freelibrary.org/images/fallback.png"
@@ -1629,6 +1717,7 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     assert images[image_url] == (image_url, "side")
 
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
+    assert "private-routing-key" not in repr(diagnostics)
     assert "Avery" not in repr(diagnostics)
     assert "2025-01-15" not in repr(diagnostics)
     assert list(diagnostics["sources"]) == [

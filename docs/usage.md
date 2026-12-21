@@ -6,17 +6,15 @@ Start by [installing the integration](../README.md#install-and-add-your-profile)
 
 Open **Free Library Events** in **Settings > Devices & services**.
 
-Use **Configure > Library branches** to choose branches for both calendars and the weekly digest. Upgrading keeps your current selection.
+Use **Configure > Library branches** to select at least one branch for both calendars and the weekly digest. The checklist keeps your current selections. Each additional branch adds feed requests at every refresh.
 
-1. Start at home, move the pin, or search for an address or ZIP code and choose a result. Adjust the circle by dragging its edge or entering a radius in meters. Select **Next**.
-2. Check nearby branches in order of distance from the pin. Use **Other branches** to find libraries outside the circle, including any you already follow. If the circle is empty, all branches are available there.
-3. Keep at least one branch selected and submit. Only your selections are saved. Each additional branch adds feed requests at every refresh.
+To compare walks and drives from home, open **Configure > Route distances** and enter a [free HeiGIT API key](https://account.heigit.org/). Review the distances and save the checklist to keep the key. Cancel to discard the preview. Return to **Route distances** to replace or remove the key.
 
-Home Assistant sends address and ZIP searches to [OpenStreetMap](https://www.openstreetmap.org/). You can move the pin without searching. The search area does not change your home location or how the digest prioritizes events.
+The preview and each subsequent visit to **Library branches** send your Home Assistant home coordinates and all branch coordinates to [openrouteservice](https://api.heigit.org/), once for walking and once for driving. No profile details or branch selections are sent. These are route estimates to approximate branch locations. The shortest walks appear first. A dash means a route is missing. Without a key or if routing fails, all branches remain selectable in directory order. Reopen the list to try again. Routing never runs during feed refreshes or changes how the digest prioritizes events.
 
 Use **Reconfigure** to change your display name or birth date. The name personalizes the digest and must contain 1–80 characters. Enter a valid birth date no later than today.
 
-Use **Configure > Matching and timing** for these options. Saving changed settings reloads the integration, except that changing only the calendar subscription (its name, on or off, or its private address) applies immediately without a reload.
+Use **Configure > Matching and timing** for these options. Changes to matching, timing, the profile or selected branches reload the integration. Calendar subscription and routing key changes take effect without a reload.
 
 | Setting | Default | Allowed values and effect |
 | --- | --- | --- |
@@ -189,7 +187,7 @@ If the problem persists, download the integration's diagnostics and report the H
 
 ## Privacy and removal
 
-The display name and birth date stay in Home Assistant configuration and are not sent to the library. Feed requests reveal selected branches and age categories to the library, together with ordinary network request information. The configured Home Assistant location is used locally for email layout priority; it is not sent to the library. Rendered digests contain the person's name and age, so notification recipients and retained automation traces may receive that information. See [subscription security](#subscribe-from-another-calendar-app) for what its URL exposes.
+The display name and birth date stay in Home Assistant configuration and are not sent to the library. Feed requests reveal selected branches and age categories to the library, together with ordinary network request information. The configured Home Assistant location is used locally for email layout priority. It is not sent to the library. [Optional route lookups](#adjust-your-profile-and-matching) send your home coordinates to openrouteservice. Rendered digests contain the person's name and age, so notification recipients and retained automation traces may receive that information. See [subscription security](#subscribe-from-another-calendar-app) for what its URL exposes.
 
 1. Disable any automations or scripts that render or send its digest, and remove subscriptions from calendar apps you no longer want to use.
 2. In **Settings > Devices & services > Free Library Events**, use the entry's three-dot menu and select **Delete**. Its entities are unloaded, and its subscription URL no longer serves a feed.
