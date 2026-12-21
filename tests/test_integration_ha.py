@@ -39,6 +39,7 @@ from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
 )
+from pytest_homeassistant.test_util.aiohttp import AiohttpClientMockResponse
 from pytest_homeassistant.typing import ClientSessionGenerator
 
 from custom_components.free_library_events import (
@@ -1546,11 +1547,14 @@ async def test_failed_setup_releases_runtime_and_platforms_before_retry(
 
 async def test_setup_entities_action_and_redacted_diagnostics(
     hass: HomeAssistant,
+    aioclient_mock,
 ) -> None:
     entry = make_config_entry(options={CONF_API_KEY: "private-routing-key"})
     entry.add_to_hass(hass)
     image_url = "https://libwww.freelibrary.org/images/storytime.png"
     fallback_url = "https://libwww.freelibrary.org/images/fallback.png"
+    aioclient_mock.get(image_url, status=403)
+    aioclient_mock.get(fallback_url, status=403)
 
     async def fetch_filtered(branch, age_category, _coverage_end=None):
         event = replace(
@@ -1897,8 +1901,114 @@ async def test_digest_routing_requires_consent_and_fixed_branch_events(
         assert error.value.translation_key == "settings_changed_during_render"
 
 
+async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
+    hass: HomeAssistant, aioclient_mock, freezer: FrozenDateTimeFactory
+) -> None:
+    freezer.move_to("2026-07-19 16:00:00+00:00")
+    entry = make_config_entry(options={CONF_BRANCHES: ["SWK"]})
+    entry.add_to_hass(hass)
+    url = "https://libwww.freelibrary.org/images/storytime.png"
+    other = "https://libwww.freelibrary.org/images/other.png"
+    event = replace(_baby_storytime(BRANCHES["SWK"], "Baby"), image_url=url)
+    later = replace(event, event_date=date(2026, 7, 29), image_url=other)
+
+    async def fetch(branch, age_category):
+        return parsed_feed(event, later) if age_category == "Baby" else parsed_feed()
+
+    aioclient_mock.get(
+        url,
+        content=b"\x89PNG\r\n\x1a\n" + b"test" * 8,
+        headers={"Cache-Control": "max-age=3600"},
+    )
+    with (
+        patch.object(LibraryClient, "async_fetch_feed", side_effect=fetch),
+        patch.object(AiohttpClientMockResponse, "content_length", None, create=True),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        coordinator = entry.runtime_data
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert aioclient_mock.call_count == 0
+        freezer.move_to("2026-07-20 09:00:00+00:00")
+        await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert aioclient_mock.call_count == 1
+        assert str(aioclient_mock.mock_calls[0][1]) == url
+        aioclient_mock.clear_requests()
+        aioclient_mock.get(url, status=403, headers={"cf-mitigated": "challenge"})
+        aioclient_mock.get(other, status=403)
+        options = {ATTR_FORCE_REFRESH: True, ATTR_EMBED_IMAGES: True}
+        result = await _render_digest(hass, options)
+        assert aioclient_mock.call_count == 0
+        assert result["metadata"]["prepared_image_count"] == 1
+        assert result["metadata"]["image_download_failure_count"] == 0
+        assert len(result["attachments"]) == 1
+        assert f'src="cid:{result["attachments"][0]["content_id"]}"' in result["html"]
+        original = event
+        event = replace(event, image_url=other)
+        freezer.tick(AFTER_REFRESH_COOLDOWN)
+        changed = await _render_digest(hass, options)
+        assert f'src="{other}"' in changed["html"]
+        event = original
+        freezer.tick(timedelta(hours=1))
+        expired = await _render_digest(hass, options)
+        assert expired["metadata"]["prepared_image_count"] == 0
+        assert expired["metadata"]["image_download_failure_count"] == 1
+        assert f'src="{url}"' in expired["html"]
+        assert aioclient_mock.call_count == 2
+        freezer.move_to("2026-07-27 09:00:00+00:00")
+        await coordinator.async_refresh()
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert aioclient_mock.call_count == 3
+        assert str(aioclient_mock.mock_calls[-1][1]) == other
+        missed = await _render_digest(hass, options)
+        assert aioclient_mock.call_count == 4
+        assert missed["metadata"]["image_download_failure_examples"][0].endswith(
+            "HTTP 403"
+        )
+        assert f'src="{other}"' in missed["html"]
+
+
+async def test_unload_cancels_preparation_without_waiting_for_a_download(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    freezer.move_to("2026-07-20 09:00:00+00:00")
+    entry = make_config_entry(options={CONF_BRANCHES: ["SWK"]})
+    entry.add_to_hass(hass)
+    event = replace(
+        _baby_storytime(BRANCHES["SWK"], "Baby"),
+        image_url="https://libwww.freelibrary.org/images/story.png",
+    )
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def pending(*args, **kwargs):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    with (
+        patch.object(
+            LibraryClient, "async_fetch_feed", return_value=parsed_feed(event)
+        ),
+        patch(
+            "custom_components.free_library_events.email_images._async_download_one",
+            pending,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert started.is_set()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        assert stopped.is_set()
+
+
 async def test_digest_keeps_chronological_groups_when_image_download_fails(
     hass: HomeAssistant,
+    aioclient_mock,
 ) -> None:
     far, near = BRANCHES["CEN"], BRANCHES["SWK"]
     entry = make_config_entry(options={CONF_BRANCHES: [far.code, near.code]})
@@ -1906,6 +2016,7 @@ async def test_digest_keeps_chronological_groups_when_image_download_fails(
     hass.config.latitude = near.latitude
     hass.config.longitude = near.longitude
     image_url = "https://libwww.freelibrary.org/images/storytime.png"
+    aioclient_mock.get(image_url, status=403)
     far_monday = make_event(
         title="Baby Storytime",
         branch=far,
@@ -2096,9 +2207,12 @@ async def test_render_digest_rejects_superseded_entry_during_refresh(
 async def test_digest_and_button_wait_for_an_inflight_refresh(
     hass: HomeAssistant,
     freezer: FrozenDateTimeFactory,
+    aioclient_mock,
 ) -> None:
     entry = make_config_entry()
     entry.add_to_hass(hass)
+    image_url = "https://libwww.freelibrary.org/images/storytime.png"
+    aioclient_mock.get(image_url, status=403)
     source_started = asyncio.Event()
     release_source = asyncio.Event()
     callers_started = asyncio.Event()
@@ -2117,7 +2231,7 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
                     start_time=time(10, 30),
                     description="Stories and songs for babies with caregivers.",
                     link=f"https://example.test/events/{branch.code}-refreshed",
-                    image_url="",
+                    image_url=image_url,
                     branch=branch,
                     age_categories=(age_category,),
                 ),
@@ -2135,7 +2249,7 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
         ),
         patch(
             "homeassistant.util.dt.now",
-            return_value=datetime(2026, 7, 17, 12, tzinfo=LOCAL_TIME_ZONE),
+            return_value=datetime(2026, 7, 20, 6, 30, tzinfo=LOCAL_TIME_ZONE),
         ),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -2161,7 +2275,9 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
                 coordinator, "async_request_refresh_and_wait", side_effect=tracked_wait
             ):
                 digest_task = asyncio.create_task(
-                    _render_digest(hass, {ATTR_FORCE_REFRESH: True})
+                    _render_digest(
+                        hass, {ATTR_FORCE_REFRESH: True, ATTR_EMBED_IMAGES: True}
+                    )
                 )
                 button_task = asyncio.create_task(_press_refresh(hass))
                 pending_tasks.extend((digest_task, button_task))
@@ -2179,6 +2295,8 @@ async def test_digest_and_button_wait_for_an_inflight_refresh(
             await hass.async_block_till_done(wait_background_tasks=True)
             assert coordinator.last_attempt is not None
             assert fetch.await_count == coordinator.last_attempt.requested_source_count
+            assert aioclient_mock.call_count == 1
+            assert f'src="{image_url}"' in response["html"]
         finally:
             release_source.set()
             for task in pending_tasks:

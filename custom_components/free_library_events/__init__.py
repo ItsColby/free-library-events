@@ -55,7 +55,7 @@ from .coordinator import (
     source_label,
     supplemental_coverage,
 )
-from .digest import build_digest, distance_priority, select_digest_events
+from .digest import build_digest, image_candidates, select_digest_events
 from .email_images import (
     EMAIL_IMAGE_DIRECTORY,
     IMAGE_CACHE_TTL_SECONDS,
@@ -315,12 +315,10 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     embed_images = call.data[ATTR_EMBED_IMAGES]
     if embed_images:
         image_root, source_directory_id = _email_image_storage(hass)
-        image_candidates = sorted(
-            selection.included,
-            key=lambda event: distance_priority(event, distance_by_branch_code),
-        )
         download_batch = await async_download_event_images(
-            async_get_clientsession(hass), image_candidates
+            async_get_clientsession(hass),
+            image_candidates(selection, distance_by_branch_code),
+            coordinator.prepared_images(week_start),
         )
         image_download_failure_count = download_batch.failure_count
         image_download_failure_examples = download_batch.failure_examples
@@ -399,6 +397,9 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
         metadata["embedded_image_count"] = len(embedded_image_paths)
         metadata["smtp_attachment_count"] = len(attachments)
         metadata["image_download_count"] = download_batch.requested_count
+        metadata["prepared_image_count"] = sum(
+            image.fresh_until > 0 for image in download_batch.images
+        )
         metadata["image_download_failure_count"] = image_download_failure_count
         metadata["image_download_failure_examples"] = list(
             image_download_failure_examples

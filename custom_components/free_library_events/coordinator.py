@@ -12,6 +12,7 @@ from types import MappingProxyType
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -31,7 +32,10 @@ from .api import (
     source_error_description,
 )
 from .calendar_data import LibraryCalendarItem, build_calendar_items
-from .const import DOMAIN
+from .config import branch_distances
+from .const import CONF_FILTER_MODE, DEFAULT_FILTER_MODE, DOMAIN
+from .digest import image_candidates, select_digest_events
+from .email_images import DownloadedImage, async_prepare_images
 from .model import (
     AGE_CATEGORY_ORDER,
     AGE_CATEGORY_WINDOWS,
@@ -489,6 +493,9 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         self._notify_consecutive_failure_attempt = False
         self._attempt_listeners: set[Callable[[], None]] = set()
         self._refresh_completion: asyncio.Future[None] | None = None
+        self._explicit_refresh = False
+        self._image_week: date | None = None
+        self._prepared_images: dict[str, DownloadedImage] = {}
         self._calendar_projection: (
             tuple[
                 tuple[Event, ...],
@@ -528,6 +535,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                 translation_domain=DOMAIN,
                 translation_key="library_refresh_failed",
             )
+        self._explicit_refresh = True
         if (completion := self._refresh_completion) is None:
             completion = self._refresh_completion = self.hass.loop.create_future()
             # Schedule only when no attempt is pending or in flight. A second
@@ -560,6 +568,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         if self._refresh_completion is not None:
             self._refresh_completion.set_result(None)
             self._refresh_completion = None
+            self._explicit_refresh = False
 
     @callback
     def async_add_attempt_listener(
@@ -574,13 +583,54 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
 
         return remove_listener
 
+    def prepared_images(self, week_start: date) -> Mapping[str, DownloadedImage]:
+        """Only the digest for which the images were prepared can use them."""
+
+        return self._prepared_images if self._image_week == week_start else {}
+
+    def _prepare_monday_images(self, data: LibraryData) -> None:
+        today = dt_util.now().date()
+        week_start, week_end = digest_week_bounds(today)
+        if self._image_week != week_start:
+            self._prepared_images = {}
+        entry = self.config_entry
+        if entry is None or today != week_start or self._image_week == week_start:
+            return
+        selection = select_digest_events(
+            data.events,
+            birth_date=self.birth_date,
+            filter_mode=entry.options.get(CONF_FILTER_MODE, DEFAULT_FILTER_MODE),
+            week_start=week_start,
+            week_end=week_end,
+        )
+        if not any(event.image_url for event in selection.included):
+            return
+        distances = branch_distances(
+            self.branches, self.hass.config.latitude, self.hass.config.longitude
+        )
+        self._image_week = week_start
+        entry.async_create_background_task(
+            self.hass,
+            async_prepare_images(
+                async_get_clientsession(self.hass),
+                image_candidates(selection, distances),
+                self._prepared_images,
+            ),
+            f"{DOMAIN} prepare digest images",
+        )
+
     async def _async_update_data(self) -> LibraryData:
         """Let response consumers join an attempt initiated by any entry point."""
 
         if self._refresh_completion is None:
             self._refresh_completion = self.hass.loop.create_future()
         try:
-            return await self._async_fetch_data()
+            data = await self._async_fetch_data()
+            # A forced digest can join a poll while the feeds are in flight.
+            # Let that render make the only image request.
+            if not self._explicit_refresh:
+                self._prepare_monday_images(data)
+            return data
         except asyncio.CancelledError:
             # Core may propagate cancellation without invoking its finish hook.
             self._async_resolve_refresh_completion()

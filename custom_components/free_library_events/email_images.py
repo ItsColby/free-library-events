@@ -6,11 +6,13 @@ import asyncio
 import contextlib
 import re
 import shutil
+import time
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.mime.image import MIMEImage
+from email.utils import parsedate_to_datetime
 from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
@@ -55,6 +57,7 @@ class DownloadedImage:
     extension: str
     width: int | None = None
     height: int | None = None
+    fresh_until: float = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,63 +118,95 @@ def _image_layout(image: DownloadedImage) -> Literal["side", "hero"]:
     return "side"
 
 
+def _fresh_until(response: aiohttp.ClientResponse, started: float) -> float:
+    """Reuse only direct, explicitly fresh responses for the same HTTP client."""
+
+    headers = response.headers
+    if any(value.lower() != "accept-encoding" for value in headers.getall("Vary", [])):
+        return 0
+    directives = ",".join(headers.getall("Cache-Control", [])).lower()
+    if "no-store" in directives or "no-cache" in directives:
+        return 0
+    try:
+        age = headers.get("Age", "0")
+        if not age.isdecimal():
+            return 0
+        date = (
+            parsedate_to_datetime(headers["Date"]).timestamp()
+            if "Date" in headers
+            else started
+        )
+        origin = min(started - int(age), date)
+        if "max-age" in directives:
+            ages = re.findall(r'(?:^|,)\s*max-age="?([0-9]+)"?\s*(?=,|$)', directives)
+            if len(ages) == 1 and directives.count("max-age") == 1:
+                return origin + int(ages[0])
+            return 0
+        if "Expires" in headers:
+            return origin + (
+                parsedate_to_datetime(headers["Expires"]).timestamp() - date
+            )
+    except ValueError, OverflowError, OSError:
+        return 0
+    return 0
+
+
+async def _read_image(response: aiohttp.ClientResponse) -> bytes:
+    if response.content_length is None or response.content_length <= MAX_IMAGE_BYTES:
+        try:
+            await response.content.readexactly(MAX_IMAGE_BYTES + 1)
+        except asyncio.IncompleteReadError as err:
+            return err.partial
+    raise _ImageDownloadError(
+        "image exceeds the per-file size limit", allow_remote_fallback=False
+    )
+
+
 async def _async_download_one(
     session: aiohttp.ClientSession,
-    semaphore: asyncio.Semaphore,
     source_url: str,
-) -> tuple[bytes, str]:
+    *,
+    preparing: bool = False,
+) -> DownloadedImage:
     """Download and validate one image through a bounded trusted redirect chain."""
 
     current_url = source_url
     try:
-        async with semaphore:
-            for redirect_count in range(MAX_IMAGE_REDIRECTS + 1):
-                async with session.get(
-                    current_url,
-                    allow_redirects=False,
-                    headers={"User-Agent": "HomeAssistant Free Library Events"},
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as response:
-                    if 300 <= response.status < 400:
-                        location = response.headers.get("Location", "")
-                        redirected_url = clean_image_url(
-                            urllib.parse.urljoin(current_url, location)
-                        )
-                        if not redirected_url or redirect_count == MAX_IMAGE_REDIRECTS:
-                            raise _ImageDownloadError(
-                                "unsafe or excessive image redirect",
-                                allow_remote_fallback=False,
-                            )
-                        current_url = redirected_url
-                        continue
-                    if response.status != 200:
+        for redirect_count in range(MAX_IMAGE_REDIRECTS + 1):
+            started = time.time()
+            async with session.get(
+                current_url,
+                allow_redirects=False,
+                headers={"User-Agent": "HomeAssistant Free Library Events"},
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as response:
+                if not preparing and 300 <= response.status < 400:
+                    location = response.headers.get("Location", "")
+                    redirected_url = clean_image_url(
+                        urllib.parse.urljoin(current_url, location)
+                    )
+                    if not redirected_url or redirect_count == MAX_IMAGE_REDIRECTS:
                         raise _ImageDownloadError(
-                            f"HTTP {response.status}",
-                            allow_remote_fallback=(
-                                response.status >= 500
-                                or response.status in REMOTE_FALLBACK_HTTP_STATUSES
-                            ),
-                        )
-                    if (
-                        response.content_length is not None
-                        and response.content_length > MAX_IMAGE_BYTES
-                    ):
-                        raise _ImageDownloadError(
-                            "image exceeds the per-file size limit",
+                            "unsafe or excessive image redirect",
                             allow_remote_fallback=False,
                         )
-                    try:
-                        content = await response.content.readexactly(
-                            MAX_IMAGE_BYTES + 1
-                        )
-                    except asyncio.IncompleteReadError as err:
-                        content = err.partial
-                    else:
-                        raise _ImageDownloadError(
-                            "image exceeds the per-file size limit",
-                            allow_remote_fallback=False,
-                        )
-                    break
+                    current_url = redirected_url
+                    continue
+                if response.status != 200:
+                    raise _ImageDownloadError(
+                        f"HTTP {response.status}",
+                        allow_remote_fallback=(
+                            response.status >= 500
+                            or response.status in REMOTE_FALLBACK_HTTP_STATUSES
+                        ),
+                    )
+                expiry = _fresh_until(response, started) if preparing else 0
+                if preparing and expiry <= time.time():
+                    raise _ImageDownloadError(
+                        "image requires a fresh request", allow_remote_fallback=True
+                    )
+                content = await _read_image(response)
+                break
     except TimeoutError, aiohttp.ClientError:
         raise _ImageDownloadError(
             "publisher image request failed", allow_remote_fallback=True
@@ -182,27 +217,61 @@ async def _async_download_one(
             "response is not a supported email image",
             allow_remote_fallback=False,
         )
-    return content, extension
+    width, height = _image_dimensions(content) or (None, None)
+    return DownloadedImage(source_url, content, extension, width, height, expiry)
+
+
+def _image_requests(events: Sequence[Event]) -> list[tuple[str, str]]:
+    requests_by_url: dict[str, str] = {}
+    for event in events:
+        if source_url := clean_image_url(event.image_url):
+            requests_by_url.setdefault(source_url, event.title)
+    return list(requests_by_url.items())
+
+
+async def async_prepare_images(
+    session: aiohttp.ClientSession,
+    events: Sequence[Event],
+    prepared: dict[str, DownloadedImage],
+) -> None:
+    """Stage a single batch without holding up polling or a concurrent render."""
+
+    remaining = MAX_TOTAL_IMAGE_BYTES
+    for url, _title in _image_requests(events)[:MAX_EMBEDDED_IMAGES]:
+        if not remaining:
+            break
+        try:
+            image = await _async_download_one(session, url, preparing=True)
+        except _ImageDownloadError:
+            continue
+        if len(image.content) <= remaining:
+            prepared[url] = image
+            remaining -= len(image.content)
 
 
 async def async_download_event_images(
     session: aiohttp.ClientSession,
     events: Sequence[Event],
+    prepared: Mapping[str, DownloadedImage] | None = None,
 ) -> ImageDownloadBatch:
     """Download a bounded set of unique images used by the selected events."""
 
-    requests_by_url: dict[str, str] = {}
-    for event in events:
-        if source_url := clean_image_url(event.image_url):
-            requests_by_url.setdefault(source_url, event.title)
-    requests = list(requests_by_url.items())
+    requests = _image_requests(events)
     attempted = requests[:MAX_EMBEDDED_IMAGES]
     semaphore = asyncio.Semaphore(MAX_IMAGE_REQUEST_CONCURRENCY)
+
+    async def download(url: str) -> DownloadedImage:
+        if (
+            prepared
+            and (image := prepared.get(url))
+            and image.fresh_until > time.time()
+        ):
+            return image
+        async with semaphore:
+            return await _async_download_one(session, url)
+
     results = await asyncio.gather(
-        *(
-            _async_download_one(session, semaphore, source_url)
-            for source_url, _title in attempted
-        ),
+        *(download(url) for url, _title in attempted),
         return_exceptions=True,
     )
 
@@ -221,21 +290,12 @@ async def async_download_event_images(
             else:
                 failures.append(f"{title}: unexpected image failure")
             continue
-        content, extension = result
-        if total_bytes + len(content) > MAX_TOTAL_IMAGE_BYTES:
+        if total_bytes + len(result.content) > MAX_TOTAL_IMAGE_BYTES:
             failures.append(f"{title}: digest image size limit reached")
             fallback_urls.append(source_url)
             continue
-        total_bytes += len(content)
-        dimensions = _image_dimensions(content)
-        images.append(
-            DownloadedImage(
-                source_url,
-                content,
-                extension,
-                *(dimensions or (None, None)),
-            )
-        )
+        total_bytes += len(result.content)
+        images.append(result)
 
     skipped = requests[MAX_EMBEDDED_IMAGES:]
     failures.extend(
