@@ -34,6 +34,7 @@ from homeassistant.helpers.update_coordinator import (
     REQUEST_REFRESH_DEFAULT_COOLDOWN,
     UpdateFailed,
 )
+from homeassistant.util.unit_system import METRIC_SYSTEM, US_CUSTOMARY_SYSTEM
 from pytest_homeassistant.common import (
     MockConfigEntry,
     async_fire_time_changed,
@@ -168,6 +169,116 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
     assert result["options"] == {CONF_BRANCHES: ["LBH"]}
 
 
+def _search_area(code: str, radius: int) -> dict[str, Any]:
+    branch = BRANCHES[code]
+    return {
+        "location": {
+            "latitude": branch.latitude,
+            "longitude": branch.longitude,
+            "radius": radius,
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    "units,central_distance",
+    [(US_CUSTOMARY_SYSTEM, "0.7 mi"), (METRIC_SYSTEM, "1.1 km")],
+)
+async def test_branch_map_orders_by_pin_and_preserves_both_groups(
+    hass: HomeAssistant, units, central_distance: str
+) -> None:
+    entry = make_config_entry(options={CONF_BRANCHES: ["AND", "CEN"]})
+    entry.add_to_hass(hass)
+    hass.config.units = units
+    manager = hass.config_entries.options
+    result = await _open_options_step(hass, entry, "branches")
+    assert result["last_step"] is False
+    schema = result["data_schema"]
+    assert schema.schema["location"].config["radius"]
+    home = schema({})["location"]
+    assert home["latitude"] == hass.config.latitude
+    assert home["longitude"] == hass.config.longitude
+    assert home["radius"] > 0
+    for radius in (0, -1):
+        result = await manager.async_configure(
+            result["flow_id"], _search_area("PCI", radius)
+        )
+        assert result["errors"] == {"base": "invalid_radius"}
+        assert (
+            result["data_schema"]({})["location"]["latitude"]
+            == BRANCHES["PCI"].latitude
+        )
+
+    result = await manager.async_configure(result["flow_id"], _search_area("PCI", 1300))
+    assert result["step_id"] == "review_branches"
+    assert result["last_step"] is True
+    schema = result["data_schema"]
+    nearby = schema.schema[CONF_BRANCHES].config
+    assert nearby["mode"] == "list" and nearby["multiple"]
+    assert [item["value"] for item in nearby["options"]] == ["PCI", "CEN"]
+    assert (
+        nearby["options"][1]["label"] == f"Parkway Central Library · {central_distance}"
+    )
+    other = schema.schema["other_branches"].config
+    assert {item["value"] for item in other["options"]} == set(BRANCHES) - {
+        "PCI",
+        "CEN",
+    }
+    assert schema({}) == {CONF_BRANCHES: ["CEN"], "other_branches": ["AND"]}
+    with patch.object(
+        hass.config_entries, "async_reload", new_callable=AsyncMock
+    ) as reload_entry:
+        result = await manager.async_configure(result["flow_id"], schema({}))
+        await hass.async_block_till_done()
+        reload_entry.assert_not_awaited()
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options[CONF_BRANCHES] == ["AND", "CEN"]
+    assert entry.options.keys().isdisjoint({"location", "other_branches", "radius"})
+    assert entry.data == PROFILE_INPUT
+
+
+@pytest.mark.parametrize(
+    "radius,field", [(1, "other_branches"), (100000, CONF_BRANCHES)]
+)
+async def test_branch_map_omits_empty_groups(
+    hass: HomeAssistant, radius: int, field: str
+) -> None:
+    entry = make_config_entry()
+    entry.add_to_hass(hass)
+    result = await _open_options_step(hass, entry, "branches")
+    area = _search_area("PCI", radius)
+    area["location"]["latitude"] += 0.001
+    result = await hass.config_entries.options.async_configure(result["flow_id"], area)
+    schema = result["data_schema"]
+    assert list(schema.schema) == [field]
+    assert {item["value"] for item in schema.schema[field].config["options"]} == set(
+        BRANCHES
+    )
+    assert set(schema({})[field]) == set(entry.options[CONF_BRANCHES])
+
+
+async def test_branch_review_does_not_overwrite_a_newer_selection(
+    hass: HomeAssistant,
+) -> None:
+    entry = make_config_entry()
+    entry.add_to_hass(hass)
+    manager = hass.config_entries.options
+    result = await _open_options_step(hass, entry, "branches")
+    result = await manager.async_configure(result["flow_id"], _search_area("PCI", 1300))
+    updated = {CONF_BRANCHES: ["WYO"]}
+    hass.config_entries.async_update_entry(entry, options=updated)
+    with patch.object(
+        hass.config_entries, "async_reload", new_callable=AsyncMock
+    ) as reload_entry:
+        result = await manager.async_configure(
+            result["flow_id"], {CONF_BRANCHES: ["PCI"]}
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "options_changed"
+        reload_entry.assert_not_awaited()
+    assert entry.options == updated
+
+
 async def test_branch_change_reloads_only_selected_feeds(
     hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
 ) -> None:
@@ -197,15 +308,21 @@ async def test_branch_change_reloads_only_selected_feeds(
         assert {call.args[0].code for call in feeds.await_args_list} == {"PCI"}
         feeds.reset_mock()
         result = await _open_options_step(hass, entry, "branches")
-        assert list(result["data_schema"].schema) == [CONF_BRANCHES]
-        assert result["data_schema"]({}) == {CONF_BRANCHES: ["PCI"]}
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {CONF_BRANCHES: []}
+            result["flow_id"], _search_area("AND", 1000)
+        )
+        assert result["data_schema"]({}) == {
+            CONF_BRANCHES: [],
+            "other_branches": ["PCI"],
+        }
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_BRANCHES: [], "other_branches": []}
         )
         assert result["errors"] == {"base": "branch_required"}
         assert entry.options[CONF_BRANCHES] == ["PCI"]
+        feeds.assert_not_awaited()
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {CONF_BRANCHES: ["WYO", "AND"]}
+            result["flow_id"], {CONF_BRANCHES: ["AND"], "other_branches": ["WYO"]}
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         await hass.async_block_till_done()

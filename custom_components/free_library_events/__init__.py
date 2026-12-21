@@ -24,10 +24,14 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
-from homeassistant.util.location import distance
 
 from .api import LibraryClient
-from .config import entry_config, normalize_branches, selected_branches
+from .config import (
+    branch_distances,
+    entry_config,
+    normalize_branches,
+    selected_branches,
+)
 from .const import (
     ATTR_EMBED_IMAGES,
     ATTR_FORCE_REFRESH,
@@ -279,16 +283,9 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
         data, birth_date, week_start, week_end
     )
     source_warnings.extend(supplemental_failures)
-    distance_by_branch_code: dict[str, float] = {}
-    for branch in branches:
-        branch_distance = distance(
-            hass.config.latitude,
-            hass.config.longitude,
-            branch.latitude,
-            branch.longitude,
-        )
-        if branch_distance is not None:
-            distance_by_branch_code[branch.code] = branch_distance
+    distance_by_branch_code = branch_distances(
+        branches, hass.config.latitude, hass.config.longitude
+    )
     selection = select_digest_events(
         data.events,
         birth_date=birth_date,

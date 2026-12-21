@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime
 from typing import Any
 
 import probatio
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
+from homeassistant.util.location import distance
 
 from .const import (
     CONF_BIRTH_DATE,
@@ -162,3 +163,16 @@ def selected_branches(config: Mapping[str, Any]) -> tuple[Branch, ...]:
     """Return configured branches in stable display order."""
 
     return tuple(BRANCHES[branch_code] for branch_code in config[CONF_BRANCHES])
+
+
+def branch_distances(
+    branches: Iterable[Branch], latitude: float, longitude: float
+) -> dict[str, float]:
+    """Return known straight-line distances in meters from the given point."""
+
+    distances = {}
+    for branch in branches:
+        meters = distance(latitude, longitude, branch.latitude, branch.longitude)
+        if meters is not None:
+            distances[branch.code] = meters
+    return distances

@@ -55,12 +55,18 @@
         }
       },
       "branches": {
-        "title": "Library branches",
+        "title": "Find nearby libraries",
+        "description": "Start at home, search for an address or ZIP code, or move the pin. Adjust the radius in meters, then review the branches. The search area is temporary.",
         "data": {
-          "branches": "Branches to follow"
-        },
-        "data_description": {
-          "branches": "Select one or more branches for both calendars and the weekly digest. More branches take longer to refresh."
+          "location": "Search area"
+        }
+      },
+      "review_branches": {
+        "title": "Choose library branches",
+        "description": "The circle includes **{count}** of {total} branches. Distances are straight-line estimates from the pin. Select at least one branch for both calendars and the weekly digest.",
+        "data": {
+          "branches": "Inside the circle",
+          "other_branches": "Other branches"
         }
       },
       "behavior": {
@@ -99,6 +105,7 @@
       }
     },
     "error": {
+      "invalid_radius": "Enter a radius greater than zero meters.",
       "branch_required": "Choose at least one library branch.",
       "invalid_branches": "Choose branches from the supplied list.",
       "invalid_filter_mode": "Choose Strict, Recommended, or Broad.",

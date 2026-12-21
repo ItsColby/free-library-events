@@ -6,7 +6,13 @@ Start by [installing the integration](../README.md#install-and-add-your-profile)
 
 Open **Free Library Events** in **Settings > Devices & services**.
 
-Use **Configure > Library branches** to change which branches appear in both calendars and the weekly digest. Keep at least one selected. Each additional branch adds feed requests at every refresh. Upgrading keeps your current selection.
+Use **Configure > Library branches** to choose branches for both calendars and the weekly digest. Upgrading keeps your current selection.
+
+1. Start at home, move the pin, or search for an address or ZIP code and choose a result. Adjust the circle by dragging its edge or entering a radius in meters. Select **Next**.
+2. Check nearby branches in order of distance from the pin. Use **Other branches** to find libraries outside the circle, including any you already follow. If the circle is empty, all branches are available there.
+3. Keep at least one branch selected and submit. Only your selections are saved. Each additional branch adds feed requests at every refresh.
+
+Home Assistant sends address and ZIP searches to [OpenStreetMap](https://www.openstreetmap.org/). You can move the pin without searching. The search area does not change your home location or how the digest prioritizes events.
 
 Use **Reconfigure** to change your display name or birth date. The name personalizes the digest and must contain 1–80 characters. Enter a valid birth date no later than today.
 
