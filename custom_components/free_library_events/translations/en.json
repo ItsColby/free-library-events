@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Set up Free Library Events",
-        "description": "Create an age-based event selection from Free Library of Philadelphia feeds. Choose the person and branches here, then use Configure for matching, refresh timing, and calendar subscriptions. One integration entry is supported.",
+        "description": "Choose a person and the Free Library branches to follow. You can change branches later under Configure.",
         "data": {
           "child_name": "Person's display name",
           "birth_date": "Person's birth date",
@@ -12,21 +12,19 @@
         "data_description": {
           "child_name": "Use a name of up to 80 characters for the digest heading. It stays in Home Assistant unless you share the generated digest.",
           "birth_date": "Age is calculated separately for each event date. Home Assistant uses it to choose library age feeds and apply matching rules; requests contain age categories, not the birth date or name.",
-          "branches": "Choose one or more of the listed branches. The integration fetches events for these branches."
+          "branches": "Select one or more branches. Only selected branches are checked for events."
         }
       },
       "reconfigure": {
-        "title": "Update person and branches",
-        "description": "Save a new name, birth date, or branch selection for this integration. Matching and calendar settings are available separately under Configure.",
+        "title": "Update person",
+        "description": "To change library branches, open Configure.",
         "data": {
           "child_name": "Person's display name",
-          "birth_date": "Person's birth date",
-          "branches": "Library branches"
+          "birth_date": "Person's birth date"
         },
         "data_description": {
           "child_name": "Use a name of up to 80 characters for the digest heading. It stays in Home Assistant unless you share the generated digest.",
-          "birth_date": "Age is calculated separately for each event date. Home Assistant uses it to choose library age feeds and apply matching rules; requests contain age categories, not the birth date or name.",
-          "branches": "Choose one or more of the listed branches. The integration fetches events for these branches."
+          "birth_date": "Age is calculated separately for each event date. Home Assistant uses it to choose library age feeds and apply matching rules; requests contain age categories, not the birth date or name."
         }
       }
     },
@@ -41,18 +39,28 @@
       "invalid_config": "Review the values in this form and try saving again."
     },
     "abort": {
-      "reconfigure_successful": "The person and branch settings have been saved."
+      "reconfigure_successful": "The profile has been saved."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Configure Free Library Events",
-        "description": "Choose which settings to change. To change the person or selected branches, open Reconfigure on the integration entry.\n\nCalendar subscription: {webcal_status}",
+        "description": "To change the person’s name or birth date, open Reconfigure on the integration entry.\n\nCalendar subscription: {webcal_status}",
         "menu_options": {
+          "branches": "Library branches",
           "behavior": "Matching and timing",
           "webcal": "Calendar subscription",
           "regenerate_webcal": "Regenerate calendar subscription URL"
+        }
+      },
+      "branches": {
+        "title": "Library branches",
+        "data": {
+          "branches": "Branches to follow"
+        },
+        "data_description": {
+          "branches": "Select one or more branches for both calendars and the weekly digest. More branches take longer to refresh."
         }
       },
       "behavior": {
@@ -91,6 +99,8 @@
       }
     },
     "error": {
+      "branch_required": "Choose at least one library branch.",
+      "invalid_branches": "Choose branches from the supplied list.",
       "invalid_filter_mode": "Choose Strict, Recommended, or Broad.",
       "invalid_calendar_duration": "Enter a whole number from {min_calendar_duration} to {max_calendar_duration} minutes.",
       "invalid_scan_interval": "Enter a whole number from {min_scan_interval} to {max_scan_interval} seconds.",

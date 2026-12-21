@@ -4,7 +4,11 @@ Start by [installing the integration](../README.md#install-and-add-your-profile)
 
 ## Adjust your profile and matching
 
-Open **Free Library Events** in **Settings > Devices & services**. Use **Reconfigure** to change your [profile and branches](../README.md#install-and-add-your-profile). The name personalizes the digest and must contain 1–80 characters. Enter a valid birth date no later than today.
+Open **Free Library Events** in **Settings > Devices & services**.
+
+Use **Configure > Library branches** to change which branches appear in both calendars and the weekly digest. Keep at least one selected. Each additional branch adds feed requests at every refresh. Upgrading keeps your current selection.
+
+Use **Reconfigure** to change your display name or birth date. The name personalizes the digest and must contain 1–80 characters. Enter a valid birth date no later than today.
 
 Use **Configure > Matching and timing** for these options. Saving changed settings reloads the integration, except that changing only the calendar subscription (its name, on or off, or its private address) applies immediately without a reload.
 

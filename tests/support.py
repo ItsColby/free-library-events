@@ -35,14 +35,14 @@ from custom_components.free_library_events.model import (
 PROFILE_INPUT = {
     CONF_CHILD_NAME: "Avery",
     CONF_BIRTH_DATE: "2025-01-15",
-    CONF_BRANCHES: ["SWK", "CEN"],
 }
 BEHAVIOR_INPUT = {
+    CONF_BRANCHES: ["SWK", "IND", "CEN", "PCI"],
     CONF_FILTER_MODE: "Recommended",
     CONF_CALENDAR_DURATION: 60,
     CONF_SCAN_INTERVAL: 21600,
 }
-USER_INPUT = PROFILE_INPUT | BEHAVIOR_INPUT | {CONF_BRANCHES: list(BRANCHES)}
+USER_INPUT = PROFILE_INPUT | BEHAVIOR_INPUT
 
 _EVENT = Event(
     title="Community Program",
@@ -76,7 +76,7 @@ def make_event(
 
 def make_config_entry(
     *,
-    data: dict[str, Any] = USER_INPUT,
+    data: dict[str, Any] = PROFILE_INPUT,
     options: dict[str, Any] | None = None,
 ) -> MockConfigEntry:
     return MockConfigEntry(
@@ -84,7 +84,7 @@ def make_config_entry(
         title="Free Library Events",
         unique_id=DOMAIN,
         data=data,
-        options=options,
+        options={CONF_BRANCHES: BEHAVIOR_INPUT[CONF_BRANCHES], **(options or {})},
         version=1,
         minor_version=CONFIG_ENTRY_MINOR_VERSION,
     )

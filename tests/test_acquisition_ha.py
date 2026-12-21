@@ -65,7 +65,7 @@ from tests.support import (
     parsed_feed,
 )
 
-ACQUISITION_PROFILE = PROFILE_INPUT | {CONF_BRANCHES: ["SWK"]}
+ACQUISITION_OPTIONS = {CONF_BRANCHES: ["SWK"]}
 
 LOCAL_TIME_ZONE = ZoneInfo("America/New_York")
 _CAPPED_FEED = BranchFeed(
@@ -179,7 +179,7 @@ async def test_client_classifies_request_failures_and_sanitizes_errors(
 async def test_setup_failure_leaves_retry_scheduling_with_core(
     hass: HomeAssistant,
 ) -> None:
-    entry = make_config_entry(data=ACQUISITION_PROFILE)
+    entry = make_config_entry(options=ACQUISITION_OPTIONS)
     entry.add_to_hass(hass)
 
     with patch(
@@ -202,7 +202,7 @@ async def test_setup_failure_leaves_retry_scheduling_with_core(
 async def test_first_nonretryable_failure_consumes_streak_retry_opportunity(
     hass: HomeAssistant,
 ) -> None:
-    entry = make_config_entry(data=ACQUISITION_PROFILE)
+    entry = make_config_entry(options=ACQUISITION_OPTIONS)
     client = Mock(spec=LibraryClient)
     client.async_fetch_feed = AsyncMock(
         side_effect=LibraryApiError(SOURCE_ERROR_RESPONSE_TOO_LARGE)
@@ -244,8 +244,8 @@ async def test_first_nonretryable_failure_consumes_streak_retry_opportunity(
 @pytest.mark.parametrize(
     ("data", "options"),
     (
-        (ACQUISITION_PROFILE | {CONF_BIRTH_DATE: "synthetic private invalid date"}, {}),
-        (ACQUISITION_PROFILE, {CONF_WEBCAL_NAME: None}),
+        (PROFILE_INPUT | {CONF_BIRTH_DATE: "synthetic private invalid date"}, {}),
+        (PROFILE_INPUT, {CONF_WEBCAL_NAME: None}),
     ),
 )
 async def test_diagnostics_remain_available_for_invalid_stored_configuration(
@@ -267,8 +267,8 @@ async def test_diagnostics_redact_private_calendar_names(
     hass: HomeAssistant,
 ) -> None:
     entry = make_config_entry(
-        data=ACQUISITION_PROFILE,
         options={
+            **ACQUISITION_OPTIONS,
             CONF_WEBCAL_NAME: "Avery's private library calendar",
             CONF_PUBLISH_WEBCAL: True,
             CONF_WEBCAL_TOKEN: "synthetic-private-capability-token",
@@ -404,7 +404,9 @@ def _blocked_failure_coordinator(
 
     client = Mock(spec=LibraryClient)
     client.async_fetch_feed = AsyncMock(side_effect=fetch_feed)
-    return make_coordinator(hass, make_config_entry(data=ACQUISITION_PROFILE), client)
+    return make_coordinator(
+        hass, make_config_entry(options=ACQUISITION_OPTIONS), client
+    )
 
 
 @pytest.mark.parametrize(
@@ -737,7 +739,7 @@ async def test_type_expansion_evidence_is_bounded_in_state_and_complete_in_diagn
     )
     assert equivalent == projection
 
-    entry = make_config_entry(data=ACQUISITION_PROFILE)
+    entry = make_config_entry(options=ACQUISITION_OPTIONS)
     entry.runtime_data = types.SimpleNamespace(
         data=replace(
             snapshot,
@@ -886,7 +888,7 @@ def _capped_expansion_coordinator(
     client.async_fetch_feed.return_value = _CAPPED_FEED
     coordinator = make_coordinator(
         hass,
-        make_config_entry(data=ACQUISITION_PROFILE),
+        make_config_entry(options=ACQUISITION_OPTIONS),
         client,
         branches=branches,
         birth_date=birth_date,
@@ -918,8 +920,9 @@ async def test_coordinator_expands_every_current_age_source_before_supplemental_
             expanded_through=coverage_end,
         )
 
+    branches = tuple(BRANCHES[c] for c in ("AND", "PCI", "WYO", "CEN"))
     coordinator, expand = _capped_expansion_coordinator(
-        hass, tuple(BRANCHES.values()), date(2023, 11, 7)
+        hass, branches, date(2023, 11, 7)
     )
     expand.side_effect = expand_feed
 
@@ -934,7 +937,7 @@ async def test_coordinator_expands_every_current_age_source_before_supplemental_
     ]
     expected_current_sources = {
         (branch.code, category)
-        for branch in BRANCHES.values()
+        for branch in branches
         for category in ("Baby", "Toddler", "Preschool")
     }
     assert len(expanded_sources) == MAX_TYPE_EXPANSIONS_PER_REFRESH
@@ -1024,7 +1027,7 @@ async def test_type_expansion_timeout_excludes_queueing_behind_other_sources(
             await asyncio.sleep(request_duration)
         return replace(base_feed, type_shards_queried=len(OFFICIAL_EVENT_TYPES))
 
-    branches = tuple(BRANCHES.values())
+    branches = tuple(BRANCHES.values())[:MAX_TYPE_EXPANSIONS_PER_REFRESH]
     coordinator, expand = _capped_expansion_coordinator(
         hass, branches, date(1990, 1, 1)
     )

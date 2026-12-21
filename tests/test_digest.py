@@ -1525,8 +1525,11 @@ class DigestTests(unittest.TestCase):
             r'class="event-location-link"[^>]*><span aria-hidden="true">',
         )
         self.assertIn('class="branch-calendar-table"', payload["html"])
-        self.assertEqual(payload["html"].count('class="branch-calendar-cell"'), 4)
-        self.assertEqual(payload["html"].count('class="branch-calendar-link"'), 4)
+        for branch in model.BRANCHES.values():
+            self.assertIn(branch.calendar_url, payload["html"])
+        self.assertEqual(
+            payload["html"].count('class="branch-calendar-link"'), len(model.BRANCHES)
+        )
         self.assertIn('class="email-button-cell"', payload["html"])
         self.assertIn('class="email-button-link"', payload["html"])
         self.assertIn(

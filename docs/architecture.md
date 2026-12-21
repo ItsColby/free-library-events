@@ -109,7 +109,7 @@ The serializer uses deterministic RFC 5545 content, escaped text, CRLF line endi
 
 Entry data holds the profile, and entry options hold behavior and subscription settings. [`normalize_profile` and `normalize_options`](../custom_components/free_library_events/config.py) validate both UI and runtime reads. The WebCal token stays in options and is excluded from effective runtime config.
 
-Entry version 1 requires the current minor version, and older releases reject newer entries rather than rewriting them. For older shapes (per-branch booleans or combined settings), install a release that migrates them before upgrading.
+See the [entry migration](../custom_components/free_library_events/__init__.py) for supported upgrade paths. Restore a pre-upgrade backup if rolling back. For older shapes (per-branch booleans or combined settings), install a release that migrates them before upgrading.
 
 The config entry unique ID is `free_library_events`, the service-device identity is `(free_library_events, free_library_events)`, and entity unique IDs are `free_library_events_calendar`, `free_library_events_status`, and `free_library_events_refresh`. Home Assistant users may rename their visible entity IDs.
 
