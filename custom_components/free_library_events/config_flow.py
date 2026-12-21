@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+from math import inf, isfinite
 from secrets import token_urlsafe
 from typing import Any
 
 import probatio
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
+from homeassistant.const import (
+    CONF_LATITUDE,
+    CONF_LOCATION,
+    CONF_LONGITUDE,
+    CONF_RADIUS,
+    UnitOfLength,
+)
 from homeassistant.core import callback
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DateSelector,
+    LocationSelector,
+    LocationSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -22,8 +32,10 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode,
     TextSelector,
 )
+from homeassistant.util.unit_system import UnitSystem
 
 from .config import (
+    branch_distances,
     normalize_branches,
     normalize_options,
     normalize_profile,
@@ -51,6 +63,9 @@ from .const import (
 from .model import BRANCHES, FILTER_MODE_FITS
 from .webcal import webcal_subscription_urls
 
+_OTHER_BRANCHES = "other_branches"
+_DEFAULT_RADIUS_METERS = 5000
+
 
 def _profile_fields(defaults: dict[str, Any]) -> dict[Any, Any]:
     """Share the person fields between setup and reconfiguration."""
@@ -67,23 +82,35 @@ def _profile_fields(defaults: dict[str, Any]) -> dict[Any, Any]:
     }
 
 
-def _branch_fields(defaults: dict[str, Any]) -> dict[Any, SelectSelector]:
-    """Use the same branch picker at setup and in Configure."""
+def _branch_picker(
+    choices: list[SelectOptionDict],
+    mode: SelectSelectorMode = SelectSelectorMode.DROPDOWN,
+) -> SelectSelector:
+    return SelectSelector(
+        SelectSelectorConfig(options=choices, multiple=True, mode=mode)
+    )
 
-    return {
-        probatio.Required(
-            CONF_BRANCHES, default=defaults.get(CONF_BRANCHES, [])
-        ): SelectSelector(
-            SelectSelectorConfig(
-                options=[
-                    SelectOptionDict(value=code, label=branch.name)
-                    for code, branch in BRANCHES.items()
-                ],
-                multiple=True,
-                mode=SelectSelectorMode.DROPDOWN,
-            )
-        ),
-    }
+
+def _branch_choices(
+    location: dict[str, float], units: UnitSystem
+) -> dict[str, list[SelectOptionDict]]:
+    """Group by the unrounded radius and keep every branch selectable."""
+
+    distances = branch_distances(
+        BRANCHES.values(), location[CONF_LATITUDE], location[CONF_LONGITUDE]
+    )
+    groups: dict[str, list[SelectOptionDict]] = {CONF_BRANCHES: [], _OTHER_BRANCHES: []}
+    for code in sorted(BRANCHES, key=lambda code: distances.get(code, inf)):
+        label = BRANCHES[code].name
+        meters = distances.get(code)
+        group = _OTHER_BRANCHES
+        if meters is not None:
+            length = units.length(meters, UnitOfLength.METERS)
+            label = f"{label} · {length:.1f} {units.length_unit}"
+            if meters <= location[CONF_RADIUS]:
+                group = CONF_BRANCHES
+        groups[group].append(SelectOptionDict(value=code, label=label))
+    return groups
 
 
 def _behavior_schema(defaults: dict[str, Any]) -> probatio.Schema:
@@ -170,11 +197,19 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     options={CONF_BRANCHES: branches},
                 )
 
+        defaults = user_input or {}
+        fields = _profile_fields(defaults)
+        fields[
+            probatio.Required(CONF_BRANCHES, default=defaults.get(CONF_BRANCHES, []))
+        ] = _branch_picker(
+            [
+                SelectOptionDict(value=code, label=branch.name)
+                for code, branch in BRANCHES.items()
+            ]
+        )
         return self.async_show_form(
             step_id="user",
-            data_schema=probatio.Schema(
-                _profile_fields(user_input or {}) | _branch_fields(user_input or {})
-            ),
+            data_schema=probatio.Schema(fields),
             errors=errors,
         )
 
@@ -235,6 +270,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     """Manage optional behavior and calendar publication."""
 
     _pending: tuple[_EntryOwner, dict[str, Any]] | None = None
+    _choices: dict[str, list[SelectOptionDict]]
 
     def _save_options(self, normalized_options: dict[str, Any]) -> ConfigFlowResult:
         """Save options, reloading unless only live-read webcal keys changed."""
@@ -297,21 +333,81 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_branches(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Choose the sources shared by the calendars and digest."""
+        """Use the map only to prepare the branch list for review."""
 
-        current = normalize_options(self.config_entry.options)
+        location = {
+            CONF_LATITUDE: self.hass.config.latitude,
+            CONF_LONGITUDE: self.hass.config.longitude,
+            CONF_RADIUS: _DEFAULT_RADIUS_METERS,
+        }
         errors: dict[str, str] = {}
         if user_input is not None:
+            location = user_input[CONF_LOCATION]
+            radius = location.get(CONF_RADIUS, 0)
+            if isfinite(radius) and radius > 0:
+                self._choices = _branch_choices(location, self.hass.config.units)
+                self._stage_options(normalize_options(self.config_entry.options))
+                return await self.async_step_review_branches()
+            errors["base"] = "invalid_radius"
+            location = {**location, CONF_RADIUS: _DEFAULT_RADIUS_METERS}
+
+        return self.async_show_form(
+            step_id="branches",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(
+                        CONF_LOCATION, default=location
+                    ): LocationSelector(LocationSelectorConfig(radius=True))
+                }
+            ),
+            errors=errors,
+            last_step=False,
+        )
+
+    async def async_step_review_branches(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Save only the explicit selections, including those outside the circle."""
+
+        assert self._pending is not None
+        owner, current = self._pending
+        if owner != self._entry_owner():
+            return self.async_abort(reason="options_changed")
+        selected = current[CONF_BRANCHES]
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            selected = user_input.get(CONF_BRANCHES, []) + user_input.get(
+                _OTHER_BRANCHES, []
+            )
             try:
-                current[CONF_BRANCHES] = normalize_branches(user_input)
+                current[CONF_BRANCHES] = normalize_branches({CONF_BRANCHES: selected})
             except ValueError as err:
                 errors["base"] = str(err)
             else:
                 return self._save_options(current)
+
+        fields = {}
+        for key, choices in self._choices.items():
+            if not choices:
+                continue
+            checked = [item["value"] for item in choices if item["value"] in selected]
+            mode = (
+                SelectSelectorMode.LIST
+                if key == CONF_BRANCHES
+                else SelectSelectorMode.DROPDOWN
+            )
+            fields[probatio.Optional(key, default=checked)] = _branch_picker(
+                choices, mode
+            )
         return self.async_show_form(
-            step_id="branches",
-            data_schema=probatio.Schema(_branch_fields(user_input or current)),
+            step_id="review_branches",
+            data_schema=probatio.Schema(fields),
+            description_placeholders={
+                "count": str(len(self._choices[CONF_BRANCHES])),
+                "total": str(len(BRANCHES)),
+            },
             errors=errors,
+            last_step=True,
         )
 
     async def async_step_behavior(
