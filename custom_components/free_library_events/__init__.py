@@ -315,10 +315,14 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     embed_images = call.data[ATTR_EMBED_IMAGES]
     if embed_images:
         image_root, source_directory_id = _email_image_storage(hass)
+        preparation = coordinator.image_preparation
+        if preparation and preparation.week_start != week_start:
+            preparation = None
+        preparation_summary = preparation.summary() if preparation else None
         download_batch = await async_download_event_images(
             async_get_clientsession(hass),
             image_candidates(selection, distance_by_branch_code),
-            coordinator.prepared_images(week_start),
+            preparation.images if preparation else None,
         )
         image_download_failure_count = download_batch.failure_count
         image_download_failure_examples = download_batch.failure_examples
@@ -397,6 +401,7 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
         metadata["embedded_image_count"] = len(embedded_image_paths)
         metadata["smtp_attachment_count"] = len(attachments)
         metadata["image_download_count"] = download_batch.requested_count
+        metadata["image_preparation"] = preparation_summary
         metadata["prepared_image_count"] = sum(
             image.fresh_until > 0 for image in download_batch.images
         )

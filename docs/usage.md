@@ -160,6 +160,10 @@ The response always contains `subject`, `message` (plain text), `html`, and `met
 
 With image embedding requested, `image_download_count` counts unique images requested, including those skipped by limits. `prepared_image_count` counts images reused from memory before storage. Metadata also includes `embedded_image_count`, `smtp_attachment_count`, `image_download_failure_count`, `image_download_failure_examples`, and `image_expires_at`.
 
+For a missing image, compare `metadata.image_preparation` with the render's download failures. This snapshot describes the whole Monday batch when the render began. Download the integration's diagnostics for a current snapshot. A null batch means no preparation is available. A null `completed_at` means the batch hasn't finished.
+
+The snapshot counts attempted requests and shows how many stored images are still fresh or have expired. In `error_category_counts`, `cloudflare_challenge` means Cloudflare marked the response as a challenge. A plain forbidden response appears as `http_403`. `cache_policy` means the response lacked a usable caching policy, and `already_expired` means it was stale on arrival. The snapshot omits event names, URLs and response headers.
+
 The email is limited to 80,000 HTML bytes and 100 events. It may shorten descriptions [while preserving source highlights](architecture.md#occurrence-identity), compact cards, or omit matches and report how many. When space is constrained, distance from Home Assistant's configured location helps prioritize branches locally. The subject's count and `included_count` still describe all matches, and the calendars keep their full results.
 
 ## Check coverage and recover

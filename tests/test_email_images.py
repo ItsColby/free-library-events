@@ -93,29 +93,68 @@ def _event(title: str, image_url: str) -> Event:
 
 
 class EmailImageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preparation_counts_only_marked_challenges_among_forbidden_images(
+        self,
+    ) -> None:
+        urls = [f"https://libwww.freelibrary.org/images/{i}.png" for i in range(3)]
+        session = _Session(
+            {
+                urls[0]: _Response(b"", 403, {"Cf-Mitigated": "challenge"}),
+                urls[1]: _Response(b"challenge", 403),
+                urls[2]: _Response(b"", 403, {"cf-mitigated": "challenge"}),
+            }
+        )
+        batch = email_images.ImagePreparation(date(2026, 7, 20))
+        events = [_event("Story", url) for url in urls]
+        await email_images.async_prepare_images(session, events, batch)
+        summary = batch.summary()
+        self.assertEqual(summary["attempted_count"], 3)
+        self.assertEqual(
+            summary["error_category_counts"], {"cloudflare_challenge": 2, "http_403": 1}
+        )
+        self.assertEqual(len(session.requests), 3)
+
     async def test_preparation_leaves_misses_for_the_normal_render(self) -> None:
         url = "https://libwww.freelibrary.org/images/poster.png"
         response = _Response(_PNG, headers={"Cache-Control": "max-age=3600"})
-        for first in (
-            _Response(b"challenge", 403),
-            _Response(b"", 302, {"Location": "/images/new.png"}),
-            _Response(b"not an image", headers={"Cache-Control": "max-age=3600"}),
-            _Response(_PNG),
-            _Response(_PNG, headers={"Cache-Control": "no-store, max-age=3600"}),
-            _Response(_PNG, headers={"Cache-Control": "max-age=3600, no-cache"}),
-            _Response(_PNG, headers={"Cache-Control": "max-age=60", "Age": "60"}),
-            _Response(_PNG, headers={"Cache-Control": "max-age=60", "Vary": "*"}),
-            _Response(_PNG, headers={"Expires": "invalid"}),
+        for first, category in (
+            (_Response(b"challenge", 403), "http_403"),
+            (_Response(b"", 302, {"Location": "/images/new.png"}), "http_302"),
+            (
+                _Response(b"not an image", headers={"Cache-Control": "max-age=3600"}),
+                "unsupported_image",
+            ),
+            (_Response(_PNG), "cache_policy"),
+            (
+                _Response(_PNG, headers={"Cache-Control": "no-store, max-age=3600"}),
+                "cache_policy",
+            ),
+            (
+                _Response(_PNG, headers={"Cache-Control": "max-age=3600, no-cache"}),
+                "cache_policy",
+            ),
+            (
+                _Response(_PNG, headers={"Cache-Control": "max-age=60", "Age": "60"}),
+                "already_expired",
+            ),
+            (
+                _Response(_PNG, headers={"Cache-Control": "max-age=60", "Vary": "*"}),
+                "cache_policy",
+            ),
+            (_Response(_PNG, headers={"Expires": "invalid"}), "cache_policy"),
         ):
             with self.subTest(status=first.status, headers=first.headers):
                 session = _Session({url: first})
-                prepared = {}
+                prepared = email_images.ImagePreparation(date(2026, 7, 20))
                 events = [_event("Story", url)]
                 await email_images.async_prepare_images(session, events, prepared)
-                self.assertEqual(prepared, {})
+                self.assertEqual(prepared.images, {})
+                self.assertEqual(
+                    prepared.summary()["error_category_counts"], {category: 1}
+                )
                 session.responses[url] = response
                 batch = await email_images.async_download_event_images(
-                    session, events, prepared
+                    session, events, prepared.images
                 )
                 self.assertEqual(batch.failure_count, 0)
                 self.assertEqual([image.content for image in batch.images], [_PNG])
@@ -130,13 +169,17 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         events = [_event("Duplicate", urls[0]), *(_event("Story", url) for url in urls)]
-        prepared = {}
+        prepared = email_images.ImagePreparation(date(2026, 7, 20))
         with (
             patch.object(email_images, "MAX_EMBEDDED_IMAGES", 2),
             patch.object(email_images, "MAX_TOTAL_IMAGE_BYTES", len(_PNG) + 1),
         ):
             await email_images.async_prepare_images(session, events, prepared)
-        self.assertEqual(list(prepared), urls[:1])
+        self.assertEqual(list(prepared.images), urls[:1])
+        summary = prepared.summary()
+        self.assertEqual(summary["attempted_count"], 2)
+        self.assertEqual(summary["fresh_count"], 1)
+        self.assertEqual(summary["error_category_counts"], {"batch_size_limit": 1})
         self.assertEqual([item[0] for item in session.requests], urls[:2])
 
     async def test_downloads_unique_supported_images_without_redirects(self) -> None:

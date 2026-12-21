@@ -61,6 +61,7 @@ async def async_get_config_entry_diagnostics(
     coordinator: LibraryDataCoordinator | None = getattr(entry, "runtime_data", None)
     data = coordinator.data if coordinator else None
     last_attempt = getattr(coordinator, "last_attempt", None)
+    preparation = getattr(coordinator, "image_preparation", None)
     source_statuses = data.source_statuses if data else {}
     source_errors = data.source_errors if data else {}
     try:
@@ -70,6 +71,7 @@ async def async_get_config_entry_diagnostics(
     diagnostics = {
         "config": config,
         "config_error_category": "invalid_config" if config is None else None,
+        "image_preparation": preparation.summary() if preparation else None,
         "coordinator": {
             "last_update_success": coordinator.last_update_success
             if coordinator
