@@ -27,5 +27,6 @@ MAX_SCAN_INTERVAL = 24 * 60 * 60
 MAX_WEBCAL_NAME_LENGTH = 80
 
 SERVICE_RENDER_DIGEST = "render_digest"
+CONF_DIGEST_ROUTES = "digest_routes"
 ATTR_FORCE_REFRESH = "force_refresh"
 ATTR_EMBED_IMAGES = "embed_images"

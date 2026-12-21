@@ -53,6 +53,7 @@ class DigestCard:
     excerpt: Description
     truncated: bool
     image: CardImage | None
+    travel: str
 
 
 def icon_for(event: Event) -> str:
@@ -266,6 +267,12 @@ def _maps_search_url(query: str) -> str:
 
 def directions_url(branch: Branch) -> str:
     return _maps_search_url(f"{branch.name}, {branch.address}")
+
+
+def event_at_branch(event: Event) -> bool:
+    """Only a fixed branch destination can use its route estimate."""
+
+    return not event.venue and bool(event_directions_url(event))
 
 
 def event_directions_url(event: Event) -> str:
@@ -677,6 +684,10 @@ def render_event_card(
     display_title = bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH)
     calendar_url = google_calendar_url(event, duration_minutes, compact=compact)
     location_html = _event_location_html(event)
+    if card.travel:
+        location_html += (
+            f'<div style="font-weight:400">{html.escape(card.travel)}</div>'
+        )
     if compact:
         calendar_link = (
             '<div class="compact-calendar-link" style="margin:8px 0 0;'
@@ -822,6 +833,13 @@ def render_html(  # noqa: C901
         )
 
     branch_links = _branch_calendar_links_html(branches)
+    travel_note = (
+        '<p style="margin:8px 0 0">Estimates from home exclude live traffic. '
+        '© <a href="https://openrouteservice.org/">openrouteservice.org</a> by HeiGIT | '
+        'Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>'
+        if any(card.travel for card in cards)
+        else ""
+    )
     source_note_parts: list[str] = []
     if show_source_note:
         source_note_parts.append(
@@ -928,6 +946,7 @@ html,body {{color-scheme:only light}}
         <strong style="color:#3c4043">Official branch calendars:</strong> {branch_links}
         <p style="margin:8px 0 0">{html.escape(_ELIGIBILITY_DISCLAIMER)}</p>
         {calendar_note}
+        {travel_note}
       </td></tr>
     </table>
   </td></tr></table>

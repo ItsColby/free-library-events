@@ -11,6 +11,7 @@ from .email_render import (
     CardImage,
     DigestCard,
     clip,
+    event_at_branch,
     google_calendar_url,
     render_event_card,
     render_html,
@@ -71,7 +72,9 @@ def select_digest_events(
 
 
 def _build_card(
-    event: Event, images: Mapping[str, CardImage] | None = None
+    event: Event,
+    images: Mapping[str, CardImage] | None = None,
+    routes: Mapping[str, str] | None = None,
 ) -> DigestCard:
     excerpt, truncated = clip(event.body, MAX_CARD_DESCRIPTION_CHARS)
     image: CardImage | None = None
@@ -79,7 +82,10 @@ def _build_card(
         image = (
             (event.image_url, "side") if images is None else images.get(event.image_url)
         )
-    return DigestCard(event, excerpt, truncated, image)
+    travel = (
+        routes.get(event.branch.code, "") if routes and event_at_branch(event) else ""
+    )
+    return DigestCard(event, excerpt, truncated, image, travel)
 
 
 def distance_priority(
@@ -102,6 +108,7 @@ def _render_budgeted_html(
     show_source_note: bool,
     distance_by_branch_code: Mapping[str, float],
     images: Mapping[str, CardImage] | None = None,
+    routes: Mapping[str, str] | None = None,
 ) -> tuple[str, list[DigestCard], frozenset[str], int]:
     """Fit chronologically displayed cards into both budgets by distance."""
 
@@ -113,7 +120,7 @@ def _render_budgeted_html(
     identities = {index: event_identity(events[index]) for index in ranked_indices}
     priority = [identities[index] for index in ranked_indices]
     displayed = {
-        identities[index]: _build_card(events[index], images)
+        identities[index]: _build_card(events[index], images, routes)
         for index in sorted(ranked_indices)
     }
     omitted_count = len(events) - len(displayed)
@@ -199,6 +206,7 @@ def build_digest(
     supplemental_age_limitations: Sequence[str] = (),
     images: Mapping[str, CardImage] | None = None,
     distance_by_branch_code: Mapping[str, float] | None = None,
+    routes: Mapping[str, str] | None = None,
 ) -> dict[str, object]:
     """Build the complete JSON-serializable email response."""
 
@@ -218,6 +226,7 @@ def build_digest(
             show_source_note=show_source_note,
             distance_by_branch_code=distances,
             images=images,
+            routes=routes,
         )
     )
     subject = (

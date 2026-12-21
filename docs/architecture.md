@@ -23,9 +23,9 @@ See [tests by contract](development.md#start-with-the-affected-contract).
 
 ## Branch selection
 
-The options flow reads the optional routing key directly from entry options. The key stays out of runtime configuration and diagnostics. Existing entries need no migration. The [route client](../custom_components/free_library_events/routes.py) makes two concurrent [matrix requests](https://giscience.github.io/openrouteservice/api-reference/endpoints/matrix/) only when opening a keyed checklist or previewing a key. Each has its own timeout and size limit, with no redirects or automatic retries. A missing cell affects one branch. A malformed row drops that travel mode because the response identifies branches by position.
+The options flow and digest action read the optional routing key directly from entry options. The key stays out of coordinator configuration and diagnostics. Existing entries need no migration. The [route client](../custom_components/free_library_events/routes.py) makes two concurrent [matrix requests](https://giscience.github.io/openrouteservice/api-reference/endpoints/matrix/) per keyed checklist, key preview or enabled digest with an eligible event. Both profiles request distance and duration for the full directory to keep selections private. Each has its own timeout and size limit, with no redirects or automatic retries. Cells match branches by position. A malformed duration row leaves distances usable. The picker compares the same rounded-up minutes it displays.
 
-Each form holds its own results through validation retries. Saving checks the entry against the snapshot taken before the lookup. A concurrent change aborts the save. A proposed key requires a successful route and confirmation in the checklist. Canceling discards the preview. Removing the key leaves branch selections intact.
+Each form holds its own results through validation retries. Saving checks the entry against the snapshot taken before the lookup. A concurrent change aborts the save. A proposed key requires a successful route and confirmation in the checklist. Canceling discards the preview. Removing the key clears digest routing and leaves branch selections intact. The digest checks its entry again after routing and includes estimates and attribution in the HTML byte budget.
 
 ## Acquisition must prove its horizon
 

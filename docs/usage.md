@@ -8,9 +8,13 @@ Open **Free Library Events** in **Settings > Devices & services**.
 
 Use **Configure > Library branches** to select at least one branch for both calendars and the weekly digest. The checklist keeps your current selections. Each additional branch adds feed requests at every refresh.
 
-To compare walks and drives from home, open **Configure > Route distances** and enter a [free HeiGIT API key](https://account.heigit.org/). Review the distances and save the checklist to keep the key. Cancel to discard the preview. Return to **Route distances** to replace or remove the key.
+To compare walks and drives from home, open **Configure > Route distances** and enter a [free HeiGIT API key](https://account.heigit.org/). Review the weekly digest switch and save the checklist to keep the key. Cancel to discard the preview. Return to **Route distances** to replace or remove the key, or leave the field blank to change only the switch. Digest estimates start on for new keys and stay off for previously saved keys until enabled.
 
-The preview and each subsequent visit to **Library branches** send your Home Assistant home coordinates and all branch coordinates to [openrouteservice](https://api.heigit.org/), once for walking and once for driving. No profile details or branch selections are sent. These are route estimates to approximate branch locations. The shortest walks appear first. A dash means a route is missing. Without a key or if routing fails, all branches remain selectable in directory order. Reopen the list to try again. Routing never runs during feed refreshes or changes how the digest prioritizes events.
+**Configure > Library branches** shows every branch, shortest walk first when available. With a saved key, **Configure > Branches by walking time** narrows the checklist for one visit. Enter a maximum in minutes (initially 20). Previously selected branches stay visible even outside the limit. Only checked branches are saved. If no walking times are available, the checklist shows all branches.
+
+The preview, each keyed checklist and each enabled digest render with matching branch events send the Home Assistant home coordinates and all branch coordinates to [openrouteservice](https://api.heigit.org/) once for walking and once for driving. No profile details, events or branch selections are sent. Routes use approximate branch locations and [modeled speeds](https://giscience.github.io/openrouteservice/technical-details/travel-speeds/) without live traffic. Times round up to whole minutes. A dash means a missing route. Feed refreshes alone never request routes.
+
+With digest estimates enabled, HTML recipients can see distances and times from home for events at a fixed branch location. Estimates appear only when the directions link points to the branch. Check the listing for off-site or weather-dependent locations the integration may have missed. Routing failures leave the digest usable and do not affect coverage warnings or event priority.
 
 Use **Reconfigure** to change your display name or birth date. The name personalizes the digest and must contain 1–80 characters. Enter a valid birth date no later than today.
 

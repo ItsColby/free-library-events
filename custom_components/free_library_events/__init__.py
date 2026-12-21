@@ -12,7 +12,7 @@ from typing import Any, cast
 import probatio
 from homeassistant.components import media_source
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.const import Platform
+from homeassistant.const import CONF_API_KEY, Platform
 from homeassistant.core import (
     HomeAssistant,
     ServiceCall,
@@ -39,6 +39,7 @@ from .const import (
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
+    CONF_DIGEST_ROUTES,
     CONF_FILTER_MODE,
     CONF_SCAN_INTERVAL,
     CONFIG_ENTRY_MINOR_VERSION,
@@ -66,8 +67,9 @@ from .email_images import (
     remove_stored_image_run,
     store_downloaded_images,
 )
-from .email_render import CardImage
+from .email_render import CardImage, event_at_branch
 from .model import BRANCHES, digest_week_bounds
+from .routes import async_branch_routes, route_label
 from .webcal import async_register_webcal_view
 
 _LOGGER = logging.getLogger(__name__)
@@ -249,13 +251,8 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     coordinator = entry.runtime_data
     accepted_owner = (dict(entry.data), dict(entry.options))
     config = entry_config(*accepted_owner)
-    if call.data[ATTR_FORCE_REFRESH]:
-        await coordinator.async_request_refresh_and_wait()
-        if not coordinator.last_update_success:
-            raise HomeAssistantError(
-                translation_domain=DOMAIN,
-                translation_key="library_refresh_failed",
-            )
+
+    def check_owner() -> None:
         if (
             entry.state is not ConfigEntryState.LOADED
             or getattr(entry, "runtime_data", None) is not coordinator
@@ -265,6 +262,15 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
                 translation_domain=DOMAIN,
                 translation_key="settings_changed_during_render",
             )
+
+    if call.data[ATTR_FORCE_REFRESH]:
+        await coordinator.async_request_refresh_and_wait()
+        if not coordinator.last_update_success:
+            raise HomeAssistantError(
+                translation_domain=DOMAIN,
+                translation_key="library_refresh_failed",
+            )
+        check_owner()
     data = coordinator.data
 
     reference_date = dt_util.now().date()
@@ -293,6 +299,19 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
         week_start=week_start,
         week_end=week_end,
     )
+    routes = {}
+    options = accepted_owner[1]
+    if (
+        options.get(CONF_DIGEST_ROUTES)
+        and (key := options.get(CONF_API_KEY))
+        and any(event_at_branch(event) for event in selection.included)
+    ):
+        walking, driving = await async_branch_routes(hass, key)
+        check_owner()
+        routes = {
+            code: route_label(walking.get(code), driving.get(code), hass.config.units)
+            for code in walking.keys() | driving.keys()
+        }
     embed_images = call.data[ATTR_EMBED_IMAGES]
     if embed_images:
         image_root, source_directory_id = _email_image_storage(hass)
@@ -355,8 +374,11 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
             supplemental_age_limitations=supplemental_limitations,
             images=images if embed_images else None,
             distance_by_branch_code=distance_by_branch_code,
+            routes=routes,
         )
     )
+    if routes:
+        check_owner()
     metadata = cast(dict[str, Any], response["metadata"])
     metadata["expanded_capped_sources"] = source_expansion_details(data.source_statuses)
     metadata["fetched_at"] = data.fetched_at.isoformat()
