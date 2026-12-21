@@ -96,6 +96,17 @@ def distance_priority(
     return distance, event.starts_at, event.branch.name, event.title
 
 
+def image_candidates(
+    selection: Selection, distance_by_branch_code: Mapping[str, float]
+) -> list[Event]:
+    """Use the same nearest-first order before and during digest rendering."""
+
+    return sorted(
+        selection.included,
+        key=lambda event: distance_priority(event, distance_by_branch_code),
+    )
+
+
 def _render_budgeted_html(
     events: Sequence[Event],
     *,

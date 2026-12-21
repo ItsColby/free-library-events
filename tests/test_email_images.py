@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Self
 from unittest.mock import AsyncMock, patch
 
+from multidict import CIMultiDict
 from PIL import Image
 
 from custom_components.free_library_events import email_images
@@ -59,7 +60,7 @@ class _Response:
         self.status = status
         self.content_length: int | None = len(content)
         self.content = _Content(content)
-        self.headers = headers or {}
+        self.headers = CIMultiDict(headers or {})
 
     async def __aenter__(self) -> Self:
         return self
@@ -92,6 +93,52 @@ def _event(title: str, image_url: str) -> Event:
 
 
 class EmailImageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preparation_leaves_misses_for_the_normal_render(self) -> None:
+        url = "https://libwww.freelibrary.org/images/poster.png"
+        response = _Response(_PNG, headers={"Cache-Control": "max-age=3600"})
+        for first in (
+            _Response(b"challenge", 403),
+            _Response(b"", 302, {"Location": "/images/new.png"}),
+            _Response(b"not an image", headers={"Cache-Control": "max-age=3600"}),
+            _Response(_PNG),
+            _Response(_PNG, headers={"Cache-Control": "no-store, max-age=3600"}),
+            _Response(_PNG, headers={"Cache-Control": "max-age=3600, no-cache"}),
+            _Response(_PNG, headers={"Cache-Control": "max-age=60", "Age": "60"}),
+            _Response(_PNG, headers={"Cache-Control": "max-age=60", "Vary": "*"}),
+            _Response(_PNG, headers={"Expires": "invalid"}),
+        ):
+            with self.subTest(status=first.status, headers=first.headers):
+                session = _Session({url: first})
+                prepared = {}
+                events = [_event("Story", url)]
+                await email_images.async_prepare_images(session, events, prepared)
+                self.assertEqual(prepared, {})
+                session.responses[url] = response
+                batch = await email_images.async_download_event_images(
+                    session, events, prepared
+                )
+                self.assertEqual(batch.failure_count, 0)
+                self.assertEqual([image.content for image in batch.images], [_PNG])
+                self.assertEqual([item[0] for item in session.requests], [url, url])
+
+    async def test_preparation_bounds_unique_requests_and_retained_bytes(self) -> None:
+        urls = [f"https://libwww.freelibrary.org/images/{i}.png" for i in range(3)]
+        session = _Session(
+            {
+                url: _Response(_PNG, headers={"Cache-Control": "public, max-age=3600"})
+                for url in urls
+            }
+        )
+        events = [_event("Duplicate", urls[0]), *(_event("Story", url) for url in urls)]
+        prepared = {}
+        with (
+            patch.object(email_images, "MAX_EMBEDDED_IMAGES", 2),
+            patch.object(email_images, "MAX_TOTAL_IMAGE_BYTES", len(_PNG) + 1),
+        ):
+            await email_images.async_prepare_images(session, events, prepared)
+        self.assertEqual(list(prepared), urls[:1])
+        self.assertEqual([item[0] for item in session.requests], urls[:2])
+
     async def test_downloads_unique_supported_images_without_redirects(self) -> None:
         first_url = "https://libwww.freelibrary.org/images/first.png"
         bad_url = "https://libwww.freelibrary.org/images/not-an-image"

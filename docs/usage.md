@@ -137,7 +137,9 @@ The integration stores images in `.free_library_events_email` under the authenti
 
 Send immediately after rendering. `metadata.image_expires_at` reports the scheduled one-hour expiry when files were stored. See [image fallback and cleanup](architecture.md#a-digest-is-a-response-with-optional-temporary-files).
 
-Embedding supports GIF, JPEG, PNG, and WebP, with at most 12 unique images, 3 MiB per image, and 15 MiB total. With embedding off, full cards may reference remote publisher images that the mail client can fetch.
+Embedding supports GIF, JPEG, PNG, and WebP, with at most 12 unique images, 3 MiB per image, and 15 MiB total. On Mondays, the integration [prepares matching images](architecture.md#a-digest-is-a-response-with-optional-temporary-files) in memory during a regular feed refresh, within these same limits. Preparation runs even if you never request attachments. The Sunday example above and Monday sends before the first eligible refresh rely on downloads at render time.
+
+The action downloads missing or expired images when embedding is on. If the publisher challenges both requests, the email references the remote image and its display depends on the mail client. With embedding off, full cards may reference remote publisher images that the mail client can fetch.
 
 ## Interpret the response
 
@@ -156,7 +158,7 @@ The response always contains `subject`, `message` (plain text), `html`, and `met
 | `distance_priority_used` | Whether branch distances were available and at least one match received no full card. |
 | `full_card_event_ids` | Occurrences that received full cards. |
 
-With image embedding requested, metadata also includes `embedded_image_count`, `smtp_attachment_count`, `image_download_count`, `image_download_failure_count`, `image_download_failure_examples`, and `image_expires_at`.
+With image embedding requested, `image_download_count` counts unique images requested, including those skipped by limits. `prepared_image_count` counts images reused from memory before storage. Metadata also includes `embedded_image_count`, `smtp_attachment_count`, `image_download_failure_count`, `image_download_failure_examples`, and `image_expires_at`.
 
 The email is limited to 80,000 HTML bytes and 100 events. It may shorten descriptions [while preserving source highlights](architecture.md#occurrence-identity), compact cards, or omit matches and report how many. When space is constrained, distance from Home Assistant's configured location helps prioritize branches locally. The subject's count and `included_count` still describe all matches, and the calendars keep their full results.
 
