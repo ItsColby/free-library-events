@@ -35,7 +35,7 @@ from .calendar_data import LibraryCalendarItem, build_calendar_items
 from .config import branch_distances
 from .const import CONF_FILTER_MODE, DEFAULT_FILTER_MODE, DOMAIN
 from .digest import image_candidates, select_digest_events
-from .email_images import DownloadedImage, async_prepare_images
+from .email_images import ImagePreparation, async_prepare_images
 from .model import (
     AGE_CATEGORY_ORDER,
     AGE_CATEGORY_WINDOWS,
@@ -494,8 +494,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         self._attempt_listeners: set[Callable[[], None]] = set()
         self._refresh_completion: asyncio.Future[None] | None = None
         self._explicit_refresh = False
-        self._image_week: date | None = None
-        self._prepared_images: dict[str, DownloadedImage] = {}
+        self.image_preparation: ImagePreparation | None = None
         self._calendar_projection: (
             tuple[
                 tuple[Event, ...],
@@ -583,18 +582,13 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
 
         return remove_listener
 
-    def prepared_images(self, week_start: date) -> Mapping[str, DownloadedImage]:
-        """Only the digest for which the images were prepared can use them."""
-
-        return self._prepared_images if self._image_week == week_start else {}
-
     def _prepare_monday_images(self, data: LibraryData) -> None:
         today = dt_util.now().date()
         week_start, week_end = digest_week_bounds(today)
-        if self._image_week != week_start:
-            self._prepared_images = {}
+        if self.image_preparation and self.image_preparation.week_start != week_start:
+            self.image_preparation = None
         entry = self.config_entry
-        if entry is None or today != week_start or self._image_week == week_start:
+        if entry is None or today != week_start or self.image_preparation:
             return
         selection = select_digest_events(
             data.events,
@@ -608,13 +602,13 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         distances = branch_distances(
             self.branches, self.hass.config.latitude, self.hass.config.longitude
         )
-        self._image_week = week_start
+        self.image_preparation = ImagePreparation(week_start)
         entry.async_create_background_task(
             self.hass,
             async_prepare_images(
                 async_get_clientsession(self.hass),
                 image_candidates(selection, distances),
-                self._prepared_images,
+                self.image_preparation,
             ),
             f"{DOMAIN} prepare digest images",
         )

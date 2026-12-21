@@ -8,9 +8,10 @@ import re
 import shutil
 import time
 import urllib.parse
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from email.mime.image import MIMEImage
 from email.utils import parsedate_to_datetime
 from io import BytesIO
@@ -60,6 +61,33 @@ class DownloadedImage:
     fresh_until: float = 0
 
 
+@dataclass(slots=True)
+class ImagePreparation:
+    """One week's background batch, including its progress and cache."""
+
+    week_start: date
+    images: dict[str, DownloadedImage] = field(default_factory=dict, repr=False)
+    errors: Counter[str] = field(default_factory=Counter)
+    attempted: int = 0
+    completed_at: datetime | None = None
+
+    def summary(self) -> dict[str, object]:
+        """Snapshot aggregate outcomes without event or request details."""
+
+        now = time.time()
+        fresh = sum(image.fresh_until > now for image in self.images.values())
+        return {
+            "week_start": self.week_start.isoformat(),
+            "completed_at": self.completed_at.isoformat()
+            if self.completed_at
+            else None,
+            "attempted_count": self.attempted,
+            "fresh_count": fresh,
+            "expired_count": len(self.images) - fresh,
+            "error_category_counts": dict(self.errors),
+        }
+
+
 @dataclass(frozen=True, slots=True)
 class ImageDownloadBatch:
     """Bounded image-download result."""
@@ -86,8 +114,11 @@ class StoredImageBundle:
 class _ImageDownloadError(ValueError):
     """A classified image failure with an explicit remote-fallback policy."""
 
-    def __init__(self, message: str, *, allow_remote_fallback: bool) -> None:
+    def __init__(
+        self, category: str, message: str, *, allow_remote_fallback: bool
+    ) -> None:
         super().__init__(message)
+        self.category = category
         self.allow_remote_fallback = allow_remote_fallback
 
 
@@ -118,19 +149,19 @@ def _image_layout(image: DownloadedImage) -> Literal["side", "hero"]:
     return "side"
 
 
-def _fresh_until(response: aiohttp.ClientResponse, started: float) -> float:
+def _fresh_until(response: aiohttp.ClientResponse, started: float) -> float | None:
     """Reuse only direct, explicitly fresh responses for the same HTTP client."""
 
     headers = response.headers
     if any(value.lower() != "accept-encoding" for value in headers.getall("Vary", [])):
-        return 0
+        return None
     directives = ",".join(headers.getall("Cache-Control", [])).lower()
     if "no-store" in directives or "no-cache" in directives:
-        return 0
+        return None
     try:
         age = headers.get("Age", "0")
         if not age.isdecimal():
-            return 0
+            return None
         date = (
             parsedate_to_datetime(headers["Date"]).timestamp()
             if "Date" in headers
@@ -141,14 +172,14 @@ def _fresh_until(response: aiohttp.ClientResponse, started: float) -> float:
             ages = re.findall(r'(?:^|,)\s*max-age="?([0-9]+)"?\s*(?=,|$)', directives)
             if len(ages) == 1 and directives.count("max-age") == 1:
                 return origin + int(ages[0])
-            return 0
+            return None
         if "Expires" in headers:
             return origin + (
                 parsedate_to_datetime(headers["Expires"]).timestamp() - date
             )
     except ValueError, OverflowError, OSError:
-        return 0
-    return 0
+        return None
+    return None
 
 
 async def _read_image(response: aiohttp.ClientResponse) -> bytes:
@@ -158,7 +189,9 @@ async def _read_image(response: aiohttp.ClientResponse) -> bytes:
         except asyncio.IncompleteReadError as err:
             return err.partial
     raise _ImageDownloadError(
-        "image exceeds the per-file size limit", allow_remote_fallback=False
+        "file_size_limit",
+        "image exceeds the per-file size limit",
+        allow_remote_fallback=False,
     )
 
 
@@ -187,33 +220,49 @@ async def _async_download_one(
                     )
                     if not redirected_url or redirect_count == MAX_IMAGE_REDIRECTS:
                         raise _ImageDownloadError(
+                            "redirect",
                             "unsafe or excessive image redirect",
                             allow_remote_fallback=False,
                         )
                     current_url = redirected_url
                     continue
+                if preparing and response.headers.get("cf-mitigated") == "challenge":
+                    raise _ImageDownloadError(
+                        "cloudflare_challenge",
+                        "Cloudflare challenge",
+                        allow_remote_fallback=True,
+                    )
                 if response.status != 200:
                     raise _ImageDownloadError(
+                        f"http_{response.status}",
                         f"HTTP {response.status}",
                         allow_remote_fallback=(
                             response.status >= 500
                             or response.status in REMOTE_FALLBACK_HTTP_STATUSES
                         ),
                     )
-                expiry = _fresh_until(response, started) if preparing else 0
-                if preparing and expiry <= time.time():
-                    raise _ImageDownloadError(
-                        "image requires a fresh request", allow_remote_fallback=True
-                    )
+                expiry = 0.0
+                if preparing:
+                    deadline = _fresh_until(response, started)
+                    if deadline is None or deadline <= time.time():
+                        raise _ImageDownloadError(
+                            "cache_policy" if deadline is None else "already_expired",
+                            "image requires a fresh request",
+                            allow_remote_fallback=True,
+                        )
+                    expiry = deadline
                 content = await _read_image(response)
                 break
     except TimeoutError, aiohttp.ClientError:
         raise _ImageDownloadError(
-            "publisher image request failed", allow_remote_fallback=True
+            "request_failed",
+            "publisher image request failed",
+            allow_remote_fallback=True,
         ) from None
     extension = _image_extension(content)
     if not extension:
         raise _ImageDownloadError(
+            "unsupported_image",
             "response is not a supported email image",
             allow_remote_fallback=False,
         )
@@ -232,7 +281,7 @@ def _image_requests(events: Sequence[Event]) -> list[tuple[str, str]]:
 async def async_prepare_images(
     session: aiohttp.ClientSession,
     events: Sequence[Event],
-    prepared: dict[str, DownloadedImage],
+    batch: ImagePreparation,
 ) -> None:
     """Stage a single batch without holding up polling or a concurrent render."""
 
@@ -240,13 +289,18 @@ async def async_prepare_images(
     for url, _title in _image_requests(events)[:MAX_EMBEDDED_IMAGES]:
         if not remaining:
             break
+        batch.attempted += 1
         try:
             image = await _async_download_one(session, url, preparing=True)
-        except _ImageDownloadError:
+        except _ImageDownloadError as err:
+            batch.errors[err.category] += 1
             continue
         if len(image.content) <= remaining:
-            prepared[url] = image
+            batch.images[url] = image
             remaining -= len(image.content)
+        else:
+            batch.errors["batch_size_limit"] += 1
+    batch.completed_at = datetime.now(UTC)
 
 
 async def async_download_event_images(

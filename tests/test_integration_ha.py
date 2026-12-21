@@ -1928,6 +1928,9 @@ async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
         coordinator = entry.runtime_data
         await hass.async_block_till_done(wait_background_tasks=True)
         assert aioclient_mock.call_count == 0
+        assert (await async_get_config_entry_diagnostics(hass, entry))[
+            "image_preparation"
+        ] is None
         freezer.move_to("2026-07-20 09:00:00+00:00")
         await coordinator.async_refresh()
         await hass.async_block_till_done(wait_background_tasks=True)
@@ -1935,9 +1938,19 @@ async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
         await hass.async_block_till_done(wait_background_tasks=True)
         assert aioclient_mock.call_count == 1
         assert str(aioclient_mock.mock_calls[0][1]) == url
+        prepared = (await async_get_config_entry_diagnostics(hass, entry))[
+            "image_preparation"
+        ]
+        assert prepared["week_start"] == "2026-07-20"
+        assert prepared["attempted_count"] == prepared["fresh_count"] == 1
+        assert prepared["expired_count"] == 0
+        assert prepared["error_category_counts"] == {}
+        assert prepared["completed_at"]
+        assert url not in repr(prepared) and event.title not in repr(prepared)
+        assert aioclient_mock.call_count == 1
         aioclient_mock.clear_requests()
         aioclient_mock.get(url, status=403, headers={"cf-mitigated": "challenge"})
-        aioclient_mock.get(other, status=403)
+        aioclient_mock.get(other, status=403, headers={"cf-mitigated": "challenge"})
         options = {ATTR_FORCE_REFRESH: True, ATTR_EMBED_IMAGES: True}
         result = await _render_digest(hass, options)
         assert aioclient_mock.call_count == 0
@@ -1954,6 +1967,9 @@ async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
         freezer.tick(timedelta(hours=1))
         expired = await _render_digest(hass, options)
         assert expired["metadata"]["prepared_image_count"] == 0
+        assert expired["metadata"]["image_preparation"]["expired_count"] == 1
+        assert expired["metadata"]["image_preparation"]["fresh_count"] == 0
+        assert result["metadata"]["image_preparation"] == prepared
         assert expired["metadata"]["image_download_failure_count"] == 1
         assert f'src="{url}"' in expired["html"]
         assert aioclient_mock.call_count == 2
@@ -1964,6 +1980,15 @@ async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
         assert str(aioclient_mock.mock_calls[-1][1]) == other
         missed = await _render_digest(hass, options)
         assert aioclient_mock.call_count == 4
+        blocked = (await async_get_config_entry_diagnostics(hass, entry))[
+            "image_preparation"
+        ]
+        assert blocked == missed["metadata"]["image_preparation"]
+        assert blocked["week_start"] == "2026-07-27"
+        assert blocked["attempted_count"] == 1
+        assert blocked["fresh_count"] == blocked["expired_count"] == 0
+        assert blocked["error_category_counts"] == {"cloudflare_challenge": 1}
+        assert other not in repr(blocked)
         assert missed["metadata"]["image_download_failure_examples"][0].endswith(
             "HTTP 403"
         )
@@ -2002,6 +2027,11 @@ async def test_unload_cancels_preparation_without_waiting_for_a_download(
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         assert started.is_set()
+        pending_batch = (await async_get_config_entry_diagnostics(hass, entry))[
+            "image_preparation"
+        ]
+        assert pending_batch["attempted_count"] == 1
+        assert pending_batch["completed_at"] is None
         assert await hass.config_entries.async_unload(entry.entry_id)
         assert stopped.is_set()
 
