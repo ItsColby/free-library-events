@@ -4,7 +4,7 @@ from __future__ import annotations
 
 DOMAIN = "free_library_events"
 NAME = "Free Library Events"
-CONFIG_ENTRY_MINOR_VERSION = 3
+CONFIG_ENTRY_MINOR_VERSION = 4
 
 CONF_CHILD_NAME = "child_name"
 CONF_BIRTH_DATE = "birth_date"

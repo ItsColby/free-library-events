@@ -40,7 +40,7 @@ from .model import (
 
 
 def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize required profile and source-selection config-entry data."""
+    """Normalize required profile data."""
 
     if CONF_CHILD_NAME not in values:
         raise ValueError("child_name_required")
@@ -58,6 +58,14 @@ def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
         )
     except ValueError:
         raise ValueError("invalid_birth_date") from None
+    if birth_date > dt_util.now().date():
+        raise ValueError("birth_date_in_future")
+    return {CONF_CHILD_NAME: child_name, CONF_BIRTH_DATE: birth_date.isoformat()}
+
+
+def normalize_branches(values: Mapping[str, Any]) -> list[str]:
+    """Require an explicit selection in directory order, even on first setup."""
+
     if CONF_BRANCHES not in values:
         raise ValueError("branch_required")
     raw_codes = values[CONF_BRANCHES]
@@ -69,20 +77,13 @@ def normalize_profile(values: Mapping[str, Any]) -> dict[str, Any]:
     if requested is None or requested - BRANCHES.keys():
         raise ValueError("invalid_branches")
     branch_codes = [code for code in BRANCHES if code in requested]
-    if birth_date > dt_util.now().date():
-        raise ValueError("birth_date_in_future")
     if not branch_codes:
         raise ValueError("branch_required")
-
-    return {
-        CONF_CHILD_NAME: child_name,
-        CONF_BIRTH_DATE: birth_date.isoformat(),
-        CONF_BRANCHES: branch_codes,
-    }
+    return branch_codes
 
 
 def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize optional behavior and WebCal settings."""
+    """Normalize branch selection, behavior and WebCal settings."""
 
     filter_mode = str(values.get(CONF_FILTER_MODE, DEFAULT_FILTER_MODE))
     calendar_duration = _normalize_integer(
@@ -110,6 +111,7 @@ def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("invalid_scan_interval")
 
     options = {
+        CONF_BRANCHES: normalize_branches(values),
         CONF_FILTER_MODE: filter_mode,
         CONF_CALENDAR_DURATION: calendar_duration,
         CONF_SCAN_INTERVAL: scan_interval,

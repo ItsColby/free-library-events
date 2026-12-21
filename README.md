@@ -4,14 +4,9 @@ Find age-matched Free Library of Philadelphia events in Home Assistant.
 
 ## Is this integration for you?
 
-You need Home Assistant **2026.12.2 or newer** and internet access to the library's public feeds. No library account or API key is required. The integration supports a single entry for one person, from infancy through adulthood.
+You need Home Assistant **2026.12.3 or newer** and internet access to the library's public feeds. No library account or API key is required. The integration supports a single entry for one person, from infancy through adulthood.
 
-| Branch | Official calendar |
-| --- | --- |
-| Charles Santore Library | [View events](https://libwww.freelibrary.org/calendar/?location_code=SWK) |
-| Independence Library | [View events](https://libwww.freelibrary.org/calendar/?location_code=IND) |
-| Parkway Central Library | [View events](https://libwww.freelibrary.org/calendar/?location_code=CEN) |
-| Philadelphia City Institute | [View events](https://libwww.freelibrary.org/calendar/?location_code=PCI) |
+Choose any combination of branches in the [Free Library of Philadelphia directory](https://libwww.freelibrary.org/locations/). Parkway Central Library includes its departments.
 
 ## Install and add your profile
 
@@ -20,7 +15,7 @@ With the built-in [Marketplace](https://www.home-assistant.io/integrations/marke
 1. In **Settings > Marketplace**, select **Add from link**, enter `https://github.com/ItsColby/free-library-events`, and select **Add**. If prompted, connect GitHub through device sign-in.
 2. Open **Free Library Events** from the list, install it, and restart Home Assistant when prompted.
 3. In **Settings > Devices & services**, select **Add integration**, then **Free Library Events**.
-4. Enter **Person's display name**, **Person's birth date**, and **Library branches**. All branches are selected initially; keep at least one. Submit the form.
+4. Enter **Person's display name** and **Person's birth date**. Under **Library branches**, select at least one branch and submit the form. No branches are preselected.
 
 For a manual installation, copy the release's `custom_components/free_library_events` directory into your Home Assistant configuration's `custom_components` directory. Restart Home Assistant, then complete steps 3–4. Setup is UI-only.
 

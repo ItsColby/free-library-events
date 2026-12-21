@@ -27,11 +27,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.location import distance
 
 from .api import LibraryClient
-from .config import entry_config, selected_branches
+from .config import entry_config, normalize_branches, selected_branches
 from .const import (
     ATTR_EMBED_IMAGES,
     ATTR_FORCE_REFRESH,
     CONF_BIRTH_DATE,
+    CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
     CONF_FILTER_MODE,
@@ -175,9 +176,24 @@ async def async_setup(hass: HomeAssistant, config: dict[str, object]) -> bool:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> bool:
-    """Accept only the current entry shape; earlier shapes are not migrated."""
+    """Move branch selection to options without changing the selected feeds."""
 
-    return entry.version == 1 and entry.minor_version == CONFIG_ENTRY_MINOR_VERSION
+    if entry.version != 1:
+        return False
+    if entry.minor_version == 3:
+        try:
+            branches = normalize_branches(entry.data)
+        except ValueError:
+            return False
+        data = dict(entry.data)
+        del data[CONF_BRANCHES]
+        hass.config_entries.async_update_entry(
+            entry,
+            data=data,
+            options={**entry.options, CONF_BRANCHES: branches},
+            minor_version=CONFIG_ENTRY_MINOR_VERSION,
+        )
+    return entry.minor_version == CONFIG_ENTRY_MINOR_VERSION
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> bool:

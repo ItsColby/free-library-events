@@ -142,6 +142,15 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
         context={"source": SOURCE_USER},
     )
     assert result["type"] is FlowResultType.FORM
+    form = result["data_schema"]
+    assert form(PROFILE_INPUT)[CONF_BRANCHES] == []
+    assert form(PROFILE_INPUT | {CONF_BRANCHES: list(BRANCHES)})[CONF_BRANCHES] == list(
+        BRANCHES
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], PROFILE_INPUT | {CONF_BRANCHES: []}
+    )
+    assert result["errors"] == {"base": "branch_required"}
 
     with patch(
         "custom_components.free_library_events.async_setup_entry",
@@ -150,12 +159,103 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
     ):
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
-            PROFILE_INPUT,
+            PROFILE_INPUT | {CONF_BRANCHES: ["LBH"]},
         )
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Free Library Events"
     assert result["data"] == PROFILE_INPUT
+    assert result["options"] == {CONF_BRANCHES: ["LBH"]}
+
+
+async def test_branch_change_reloads_only_selected_feeds(
+    hass: HomeAssistant, hass_client_no_auth: ClientSessionGenerator
+) -> None:
+    token = "synthetic-branch-subscription"
+    entry = make_config_entry(
+        options={
+            CONF_BRANCHES: ["PCI"],
+            CONF_PUBLISH_WEBCAL: True,
+            CONF_WEBCAL_TOKEN: token,
+            "future_option": True,
+        }
+    )
+    entry.add_to_hass(hass)
+
+    async def fetch(branch, age_category):
+        return parsed_feed(_baby_storytime(branch, age_category))
+
+    with (
+        patch.object(LibraryClient, "async_fetch_feed", side_effect=fetch) as feeds,
+        patch(
+            "homeassistant.util.dt.now",
+            return_value=datetime(2026, 7, 20, 12, tzinfo=LOCAL_TIME_ZONE),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert {call.args[0].code for call in feeds.await_args_list} == {"PCI"}
+        feeds.reset_mock()
+        result = await _open_options_step(hass, entry, "branches")
+        assert list(result["data_schema"].schema) == [CONF_BRANCHES]
+        assert result["data_schema"]({}) == {CONF_BRANCHES: ["PCI"]}
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_BRANCHES: []}
+        )
+        assert result["errors"] == {"base": "branch_required"}
+        assert entry.options[CONF_BRANCHES] == ["PCI"]
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_BRANCHES: ["WYO", "AND"]}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert entry.options[CONF_BRANCHES] == ["AND", "WYO"]
+        assert entry.options["future_option"] is True
+        assert {call.args[0].code for call in feeds.await_args_list} == {"AND", "WYO"}
+        calendar = hass.states.get("calendar.free_library_events_calendar")
+        assert calendar.attributes["location"].startswith("Andorra Library")
+        digest = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
+        assert digest["metadata"]["source_counts"] == {
+            "Andorra Library": 1,
+            "Wyoming Library": 1,
+        }
+        client = await hass_client_no_auth()
+        response = await client.get(WEBCAL_PATH.format(token=token))
+        content = await response.text()
+        assert "Andorra Library" in content and "Wyoming Library" in content
+        assert "Philadelphia City Institute" not in content
+
+
+async def test_migration_moves_only_branches(hass: HomeAssistant) -> None:
+    options = {CONF_FILTER_MODE: "Strict", "future_option": True}
+    data = PROFILE_INPUT | {"future_profile": True}
+    selection = {CONF_BRANCHES: ["IND", "PCI"]}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data=data | selection,
+        options=options,
+        version=1,
+        minor_version=3,
+    )
+    entry.add_to_hass(hass)
+    assert await async_migrate_entry(hass, entry)
+    assert entry.minor_version == CONFIG_ENTRY_MINOR_VERSION
+    assert entry.data == data
+    assert entry.options == options | selection
+    assert await async_migrate_entry(hass, entry)
+
+
+@pytest.mark.parametrize("branches", ([], ["UNKNOWN"]))
+async def test_invalid_migration_keeps_original_entry(
+    hass: HomeAssistant, branches: list[str]
+) -> None:
+    data = PROFILE_INPUT | {CONF_BRANCHES: branches}
+    entry = MockConfigEntry(domain=DOMAIN, data=data, version=1, minor_version=3)
+    entry.add_to_hass(hass)
+    assert not await async_migrate_entry(hass, entry)
+    assert entry.minor_version == 3
+    assert entry.data == data
+    assert not entry.options
 
 
 @pytest.mark.parametrize("changed", (True, False), ids=("changed", "unchanged"))
@@ -171,12 +271,12 @@ async def test_reconfigure_flow_reloads_only_changed_profile(
     result = await entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM
     assert result["step_id"] == "reconfigure"
+    assert CONF_BRANCHES not in result["data_schema"].schema
 
     updated_profile = PROFILE_INPUT
     if changed:
         updated_profile = PROFILE_INPUT | {
             CONF_CHILD_NAME: "Jordan",
-            CONF_BRANCHES: ["IND", "PCI"],
         }
     with patch.object(hass.config_entries, "async_schedule_reload") as schedule_reload:
         result = await hass.config_entries.flow.async_configure(
@@ -216,7 +316,7 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
     assert result["step_id"] == "init"
-    assert result["menu_options"] == ["behavior", "webcal"]
+    assert result["menu_options"] == ["branches", "behavior", "webcal"]
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "webcal"}
@@ -262,7 +362,12 @@ async def test_options_flow_enables_and_rotates_webcal_feed(
 
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["behavior", "webcal", "regenerate_webcal"]
+    assert result["menu_options"] == [
+        "branches",
+        "behavior",
+        "webcal",
+        "regenerate_webcal",
+    ]
     option_translations = await async_get_translations(hass, "en", "options", {DOMAIN})
     menu_prefix = f"component.{DOMAIN}.options.step.init.menu_options."
     assert all(
@@ -445,13 +550,13 @@ async def test_webcal_preview_rejects_competing_update(
     (
         (
             "behavior",
-            BEHAVIOR_INPUT | {CONF_CALENDAR_DURATION: 60.5},
+            {CONF_CALENDAR_DURATION: 60.5},
             "invalid_calendar_duration",
             f"{MIN_CALENDAR_DURATION} to {MAX_CALENDAR_DURATION} minutes",
         ),
         (
             "behavior",
-            BEHAVIOR_INPUT | {CONF_SCAN_INTERVAL: 900.5},
+            {CONF_SCAN_INTERVAL: 900.5},
             "invalid_scan_interval",
             f"{MIN_SCAN_INTERVAL} to {MAX_SCAN_INTERVAL} seconds",
         ),
@@ -586,9 +691,9 @@ def test_profile_and_webcal_validation_reject_unknown_or_unsafe_values() -> None
             }
         )
     with pytest.raises(ValueError, match="invalid_branches"):
-        normalize_profile(PROFILE_INPUT | {CONF_BRANCHES: ["SWK", "UNKNOWN"]})
+        normalize_options({CONF_BRANCHES: ["SWK", "UNKNOWN"]})
     with pytest.raises(ValueError, match="branch_required"):
-        normalize_profile(PROFILE_INPUT | {CONF_BRANCHES: []})
+        normalize_options({CONF_BRANCHES: []})
     with pytest.raises(ValueError, match="invalid_webcal_name"):
         normalize_options(BEHAVIOR_INPUT | {CONF_WEBCAL_NAME: " \n "})
     with pytest.raises(TypeError, match="invalid_webcal_name"):
@@ -608,13 +713,15 @@ def test_calendar_name_rejects_ics_control_characters(name: str) -> None:
 
 
 def test_calendar_name_normalizes_whitespace_and_preserves_unicode() -> None:
-    options = normalize_options({CONF_WEBCAL_NAME: "  Bibliothèque\n\tCalendar  "})
+    options = normalize_options(
+        BEHAVIOR_INPUT | {CONF_WEBCAL_NAME: "  Bibliothèque\n\tCalendar  "}
+    )
 
     assert options[CONF_WEBCAL_NAME] == "Bibliothèque Calendar"
 
 
-@pytest.mark.parametrize("offset", (-1, 1))
-async def test_adjacent_minor_version_entry_is_rejected(
+@pytest.mark.parametrize("offset", (-2, 1))
+async def test_unsupported_minor_version_entry_is_rejected(
     hass: HomeAssistant, offset: int
 ) -> None:
     entry = MockConfigEntry(
@@ -658,7 +765,8 @@ async def test_setup_status_for_current_week_newborn(
     await hass.config.async_set_time_zone("America/New_York")
     birth_date = date(2026, 10, birth_day)
     entry = make_config_entry(
-        data=USER_INPUT | {CONF_BIRTH_DATE: birth_date.isoformat()}
+        data=PROFILE_INPUT | {CONF_BIRTH_DATE: birth_date.isoformat()},
+        options={CONF_BRANCHES: list(BRANCHES)},
     )
     entry.add_to_hass(hass)
 
@@ -1407,19 +1515,19 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     assert "Avery" not in repr(diagnostics)
     assert "2025-01-15" not in repr(diagnostics)
     assert list(diagnostics["sources"]) == [
-        f"{branch.name} — {category}"
-        for branch in BRANCHES.values()
+        f"{BRANCHES[code].name} — {category}"
+        for code in entry.options[CONF_BRANCHES]
         for category in ("Baby", "Toddler", "Preschool", "School Age", "Young Adult")
     ]
     assert diagnostics["last_attempt"]["requested_source_count"] == 20
     assert diagnostics["last_attempt"]["successful_source_count"] == 20
     assert diagnostics["last_attempt"]["failed_source_count"] == 0
     assert diagnostics["last_attempt"]["sources"] == {
-        f"{branch.name} — {category}": {
+        f"{BRANCHES[code].name} — {category}": {
             "available": True,
             "error_category": None,
         }
-        for branch in BRANCHES.values()
+        for code in entry.options[CONF_BRANCHES]
         for category in ("Baby", "Toddler", "Preschool", "School Age", "Young Adult")
     }
 
@@ -1427,9 +1535,9 @@ async def test_setup_entities_action_and_redacted_diagnostics(
 async def test_digest_keeps_chronological_groups_when_image_download_fails(
     hass: HomeAssistant,
 ) -> None:
-    entry = make_config_entry(data=PROFILE_INPUT, options=BEHAVIOR_INPUT)
-    entry.add_to_hass(hass)
     far, near = BRANCHES["CEN"], BRANCHES["SWK"]
+    entry = make_config_entry(options={CONF_BRANCHES: [far.code, near.code]})
+    entry.add_to_hass(hass)
     hass.config.latitude = near.latitude
     hass.config.longitude = near.longitude
     image_url = "https://libwww.freelibrary.org/images/storytime.png"
@@ -1730,12 +1838,12 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
     other_url = other_branch.rss_url_for_age("Adult")
     token = "synthetic-refresh-recovery-token"
     entry = make_config_entry(
-        data={
-            **USER_INPUT,
-            CONF_BIRTH_DATE: "1980-01-15",
+        data=PROFILE_INPUT | {CONF_BIRTH_DATE: "1980-01-15"},
+        options={
             CONF_BRANCHES: [branch.code, other_branch.code],
+            CONF_PUBLISH_WEBCAL: True,
+            CONF_WEBCAL_TOKEN: token,
         },
-        options={CONF_PUBLISH_WEBCAL: True, CONF_WEBCAL_TOKEN: token},
     )
     entry.add_to_hass(hass)
 
@@ -1889,7 +1997,7 @@ async def selection_calendar(hass: HomeAssistant) -> LibraryCalendar:
         )
         for hour in (10, 11, 12)
     )
-    entry = make_config_entry(data=USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"})
+    entry = make_config_entry(data=PROFILE_INPUT | {CONF_BIRTH_DATE: "2025-11-15"})
     entry.add_to_hass(hass)
     coordinator = make_coordinator(hass, entry, Mock(spec=LibraryClient))
     coordinator.data = LibraryData(
@@ -2001,7 +2109,12 @@ async def test_calendar_overlaps_the_second_repeated_hour(
         == []
     )
     webcal = render_icalendar(
-        build_calendar_items((event,), selection_calendar._entry.data),
+        build_calendar_items(
+            (event,),
+            entry_config(
+                selection_calendar._entry.data, selection_calendar._entry.options
+            ),
+        ),
         fetched_at=datetime(2026, 11, 1, tzinfo=UTC),
         refresh_seconds=3600,
     )
@@ -2023,7 +2136,8 @@ async def test_calendar_classifies_each_snapshot_once(
         assert classify.call_count == len(events)
 
         hass.config_entries.async_update_entry(
-            selection_calendar._entry, options={CONF_CALENDAR_DURATION: 45}
+            selection_calendar._entry,
+            options={**selection_calendar._entry.options, CONF_CALENDAR_DURATION: 45},
         )
         updated = selection_calendar._calendar_items()
         assert updated[-1].end == first[-1].end - timedelta(minutes=15)
@@ -2031,7 +2145,11 @@ async def test_calendar_classifies_each_snapshot_once(
 
         hass.config_entries.async_update_entry(
             selection_calendar._entry,
-            options={CONF_CALENDAR_DURATION: 45, CONF_WEBCAL_NAME: "Updated calendar"},
+            options={
+                **selection_calendar._entry.options,
+                CONF_CALENDAR_DURATION: 45,
+                CONF_WEBCAL_NAME: "Updated calendar",
+            },
         )
         renamed = selection_calendar._calendar_items()
         assert renamed == updated
@@ -2121,7 +2239,7 @@ async def test_calendar_and_webcal_preserve_publisher_context_without_changing_l
         venue=venue,
         modality=modality,
     )
-    profile = USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}
+    profile = PROFILE_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}
     entry = make_config_entry(data=profile)
     coordinator = make_coordinator(hass, entry, Mock(spec=LibraryClient))
     coordinator.data = LibraryData(
@@ -2220,11 +2338,15 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
         room="" if weather_permitting else "ground floor",
         modality=modality,
     )
-    profile = USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15", CONF_BRANCHES: ["CEN"]}
+    profile = PROFILE_INPUT | {CONF_BIRTH_DATE: "2025-11-15"}
     token = "synthetic-conditional-location-token"
     entry = make_config_entry(
         data=profile,
-        options={CONF_PUBLISH_WEBCAL: True, CONF_WEBCAL_TOKEN: token},
+        options={
+            CONF_BRANCHES: ["CEN"],
+            CONF_PUBLISH_WEBCAL: True,
+            CONF_WEBCAL_TOKEN: token,
+        },
     )
     entry.add_to_hass(hass)
 
@@ -2263,7 +2385,7 @@ async def test_native_calendars_explain_conditional_venue_without_changing_occur
         native_description.count("Hosted by Parkway Central Library")
         == expected_host_count
     )
-    item = build_calendar_items((event,), profile)[0]
+    item = build_calendar_items((event,), entry_config(entry.data, entry.options))[0]
     assert item.description == native_description
     assert (
         item.uid
@@ -2476,6 +2598,7 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     hass.config_entries.async_update_entry(
         entry,
         options={
+            **entry.options,
             CONF_PUBLISH_WEBCAL: False,
             CONF_WEBCAL_TOKEN: token,
         },
@@ -2485,6 +2608,7 @@ async def test_webcal_view_is_token_gated_dynamic_and_unloads(
     hass.config_entries.async_update_entry(
         entry,
         options={
+            **entry.options,
             CONF_PUBLISH_WEBCAL: True,
             CONF_WEBCAL_TOKEN: token,
         },
@@ -2636,7 +2760,7 @@ async def test_coordinator_recomputes_age_feeds_as_time_advances(
 async def test_digest_week_matches_acquisition_horizon(
     hass: HomeAssistant, reference: date, monday: date, sunday: date
 ) -> None:
-    entry = make_config_entry(data=PROFILE_INPUT | {CONF_BRANCHES: ["CEN"]})
+    entry = make_config_entry(options={CONF_BRANCHES: ["CEN"]})
     entry.add_to_hass(hass)
     capped = BranchFeed(
         events=(),

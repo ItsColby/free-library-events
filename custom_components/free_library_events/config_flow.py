@@ -24,6 +24,7 @@ from homeassistant.helpers.selector import (
 )
 
 from .config import (
+    normalize_branches,
     normalize_options,
     normalize_profile,
     updated_entry_options,
@@ -51,33 +52,38 @@ from .model import BRANCHES, FILTER_MODE_FITS
 from .webcal import webcal_subscription_urls
 
 
-def _profile_schema(defaults: dict[str, Any]) -> probatio.Schema:
-    """Return required profile and source-selection fields."""
+def _profile_fields(defaults: dict[str, Any]) -> dict[Any, Any]:
+    """Share the person fields between setup and reconfiguration."""
 
-    return probatio.Schema(
-        {
-            probatio.Required(
-                CONF_CHILD_NAME,
-                default=defaults.get(CONF_CHILD_NAME, probatio.UNDEFINED),
-            ): TextSelector(),
-            probatio.Required(
-                CONF_BIRTH_DATE,
-                default=defaults.get(CONF_BIRTH_DATE, probatio.UNDEFINED),
-            ): DateSelector(),
-            probatio.Required(
-                CONF_BRANCHES, default=defaults[CONF_BRANCHES]
-            ): SelectSelector(
-                SelectSelectorConfig(
-                    options=[
-                        SelectOptionDict(value=code, label=branch.name)
-                        for code, branch in BRANCHES.items()
-                    ],
-                    multiple=True,
-                    mode=SelectSelectorMode.DROPDOWN,
-                )
-            ),
-        }
-    )
+    return {
+        probatio.Required(
+            CONF_CHILD_NAME,
+            default=defaults.get(CONF_CHILD_NAME, probatio.UNDEFINED),
+        ): TextSelector(),
+        probatio.Required(
+            CONF_BIRTH_DATE,
+            default=defaults.get(CONF_BIRTH_DATE, probatio.UNDEFINED),
+        ): DateSelector(),
+    }
+
+
+def _branch_fields(defaults: dict[str, Any]) -> dict[Any, SelectSelector]:
+    """Use the same branch picker at setup and in Configure."""
+
+    return {
+        probatio.Required(
+            CONF_BRANCHES, default=defaults.get(CONF_BRANCHES, [])
+        ): SelectSelector(
+            SelectSelectorConfig(
+                options=[
+                    SelectOptionDict(value=code, label=branch.name)
+                    for code, branch in BRANCHES.items()
+                ],
+                multiple=True,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        ),
+    }
 
 
 def _behavior_schema(defaults: dict[str, Any]) -> probatio.Schema:
@@ -153,6 +159,7 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 data = normalize_profile(user_input)
+                branches = normalize_branches(user_input)
             except (TypeError, ValueError) as err:
                 errors["base"] = str(err) or "invalid_config"
             else:
@@ -160,12 +167,13 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=NAME,
                     data=data,
+                    options={CONF_BRANCHES: branches},
                 )
 
         return self.async_show_form(
             step_id="user",
-            data_schema=_profile_schema(
-                {CONF_BRANCHES: list(BRANCHES), **(user_input or {})}
+            data_schema=probatio.Schema(
+                _profile_fields(user_input or {}) | _branch_fields(user_input or {})
             ),
             errors=errors,
         )
@@ -173,7 +181,7 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Update required profile and branch-selection data."""
+        """Update the person without changing the selected branches."""
 
         entry = self._get_reconfigure_entry()
         current = normalize_profile(entry.data)
@@ -193,7 +201,9 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_profile_schema({**current, **(user_input or {})}),
+            data_schema=probatio.Schema(
+                _profile_fields({**current, **(user_input or {})})
+            ),
             errors=errors,
         )
 
@@ -275,13 +285,33 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         del user_input
         current = normalize_options(self.config_entry.options)
-        menu_options = ["behavior", "webcal"]
+        menu_options = ["branches", "behavior", "webcal"]
         if CONF_WEBCAL_TOKEN in current:
             menu_options.append("regenerate_webcal")
         return self.async_show_menu(
             step_id="init",
             menu_options=menu_options,
             description_placeholders=self._webcal_placeholders(current),
+        )
+
+    async def async_step_branches(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Choose the sources shared by the calendars and digest."""
+
+        current = normalize_options(self.config_entry.options)
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            try:
+                current[CONF_BRANCHES] = normalize_branches(user_input)
+            except ValueError as err:
+                errors["base"] = str(err)
+            else:
+                return self._save_options(current)
+        return self.async_show_form(
+            step_id="branches",
+            data_schema=probatio.Schema(_branch_fields(user_input or current)),
+            errors=errors,
         )
 
     async def async_step_behavior(
