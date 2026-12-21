@@ -49,6 +49,7 @@
         "description": "To change the person’s name or birth date, open Reconfigure on the integration entry.\n\nCalendar subscription: {webcal_status}",
         "menu_options": {
           "branches": "Library branches",
+          "walking": "Branches by walking time",
           "routes": "Route distances",
           "behavior": "Matching and timing",
           "webcal": "Calendar subscription",
@@ -62,12 +63,20 @@
           "branches": "Select at least one branch for both calendars and the weekly digest"
         }
       },
+      "walking": {
+        "title": "Branches by walking time",
+        "description": "Show branches within a walk from home. Your current selections stay visible. This limit applies only to the next checklist.",
+        "data": {
+          "walk_minutes": "Maximum walk (minutes)"
+        }
+      },
       "routes": {
         "title": "Route distances",
-        "description": "Enter a [free HeiGIT key]({account_url}) to preview walking and driving distances. Opening the preview or Library branches with a key sends your Home Assistant home coordinates and every branch location to openrouteservice. Save the branch list to keep the key.",
+        "description": "Enter a [free HeiGIT key]({account_url}) to preview walking and driving estimates. Save the checklist to keep the key. Leave the field blank to keep an existing key.\n\nEach checklist and each enabled digest with branch events sends your home and all branch coordinates to openrouteservice. Digest recipients can see distances and times from home.",
         "data": {
           "api_key": "Openrouteservice API key",
-          "remove_key": "Remove the saved key and turn off distances"
+          "digest_routes": "Include travel estimates in the weekly digest",
+          "remove_key": "Remove the saved key and turn off travel estimates"
         }
       },
       "behavior": {
@@ -142,7 +151,7 @@
       "message": "The requested refresh failed and the digest was not rendered. Inspect the Status sensor for the latest attempt and retry after the feed issue is resolved."
     },
     "settings_changed_during_render": {
-      "message": "The settings or loaded integration changed while the action was waiting for a refresh. Run the digest action again to use the current configuration."
+      "message": "Settings or the loaded integration changed while preparing the digest. Run the action again to use the current configuration."
     },
     "manual_refresh_failed": {
       "message": "Refresh events could not complete successfully. Inspect the Status sensor’s latest attempt and last successful fetch before trying again."

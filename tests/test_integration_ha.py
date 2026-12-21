@@ -77,6 +77,7 @@ from custom_components.free_library_events.const import (
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
+    CONF_DIGEST_ROUTES,
     CONF_FILTER_MODE,
     CONF_PUBLISH_WEBCAL,
     CONF_SCAN_INTERVAL,
@@ -172,15 +173,18 @@ async def test_user_flow_creates_single_entry(hass: HomeAssistant) -> None:
 _MATRIX = "https://api.heigit.org/openrouteservice/v2/matrix"
 
 
-def _distances(**values):
-    return {"distances": [[values.get(code, 9500) for code in BRANCHES]]}
+def _distances(*, seconds=None, **values):
+    result = {"distances": [[values.get(code, 9500) for code in BRANCHES]]}
+    if seconds is not None:
+        result["durations"] = [[seconds.get(code) for code in BRANCHES]]
+    return result
 
 
 @pytest.mark.parametrize(
     "units,expected",
     [
-        (US_CUSTOMARY_SYSTEM, "Walk 0.8 mi · Drive 1.0 mi"),
-        (METRIC_SYSTEM, "Walk 1.2 km · Drive 1.6 km"),
+        (US_CUSTOMARY_SYSTEM, "Walk 0.8mi 16m · Drive 1.0mi 6m"),
+        (METRIC_SYSTEM, "Walk 1.2km 16m · Drive 1.6km 6m"),
     ],
 )
 async def test_branch_picker_uses_home_and_keeps_selection(
@@ -193,10 +197,14 @@ async def test_branch_picker_uses_home_and_keeps_selection(
     entry.add_to_hass(hass)
     hass.config.units = units
     aioclient_mock.post(
-        f"{_MATRIX}/foot-walking", json=_distances(PCI=1249, CEN=1248, AND=None)
+        f"{_MATRIX}/foot-walking",
+        json=_distances(
+            PCI=1249, CEN=1248, AND=None, seconds={"CEN": 959.5, "AND": 300}
+        ),
     )
     aioclient_mock.post(
-        f"{_MATRIX}/driving-car", json=_distances(PCI=1000, CEN=1632, AND=0)
+        f"{_MATRIX}/driving-car",
+        json=_distances(PCI=1000, CEN=1632, AND=0, seconds={"CEN": 360}),
     )
     result = await _open_options_step(hass, entry, "branches")
     assert result["last_step"] is True
@@ -207,16 +215,14 @@ async def test_branch_picker_uses_home_and_keeps_selection(
     assert [item["value"] for item in choices[:2]] == ["CEN", "PCI"]
     assert len(choices) == len(BRANCHES)
     assert {item["value"] for item in choices} == set(BRANCHES)
-    assert (
-        " ".join(choices[0]["label"].split()) == f"Parkway Central Library · {expected}"
-    )
+    assert " ".join(choices[0]["label"].split()) == f"Parkway Central · {expected}"
     assert choices[-1]["value"] == "AND"
     assert "Walk — · Drive 0.0" in " ".join(choices[-1]["label"].split())
     assert schema({}) == {CONF_BRANCHES: ["AND", "CEN"]}
     assert aioclient_mock.call_count == 2
     for _, url, body, headers in aioclient_mock.mock_calls:
         assert headers["Authorization"] == key and not url.query
-        assert body["sources"] == [0] and body["metrics"] == ["distance"]
+        assert body["sources"] == [0] and body["metrics"] == ["distance", "duration"]
         assert body["locations"][0] == [hass.config.longitude, hass.config.latitude]
         destinations = [body["locations"][i] for i in body["destinations"]]
         assert destinations == [[b.longitude, b.latitude] for b in BRANCHES.values()]
@@ -266,8 +272,63 @@ async def test_missing_walks_never_hide_driving_or_shift_destinations(
     choices = result["data_schema"].schema[CONF_BRANCHES].config["options"]
     labels = {item["value"]: " ".join(item["label"].split()) for item in choices}
     assert list(labels) == list(BRANCHES)
-    assert "Walk — · Drive 1.9 km" in labels["CEN"]
+    assert "Walk — · Drive 1.9km" in labels["CEN"]
     assert all("Walk — · Drive —" in labels[code] for code in ("AND", "PCI"))
+
+
+async def test_walk_limit_keeps_selections_and_only_saves_checked_branches(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    entry = make_config_entry(
+        options={CONF_BRANCHES: ["AND", "CEN"], CONF_API_KEY: "test-key"}
+    )
+    entry.add_to_hass(hass)
+    manager = hass.config_entries.options
+    result = await _open_options_step(hass, entry, "walking")
+    assert result["data_schema"]({}) == {"walk_minutes": 20}
+    assert aioclient_mock.call_count == 0
+    seconds = {
+        "AND": 3601,
+        "CEN": None,
+        "PCI": 900,
+        "SWK": 900.1,
+        "WYO": True,
+        "IND": -1,
+    }
+    aioclient_mock.post(f"{_MATRIX}/foot-walking", json=_distances(seconds=seconds))
+    aioclient_mock.post(f"{_MATRIX}/driving-car", status=503)
+    result = await manager.async_configure(result["flow_id"], {"walk_minutes": 15})
+    schema = result["data_schema"]
+    choices = schema.schema[CONF_BRANCHES].config["options"]
+    assert {choice["value"] for choice in choices} == {"PCI", "AND", "CEN"}
+    assert "1h1m" in choices[0]["label"]
+    assert schema({})[CONF_BRANCHES] == ["AND", "CEN"]
+    result = await manager.async_configure(result["flow_id"], {CONF_BRANCHES: []})
+    assert result["errors"] == {"base": "branch_required"}
+    assert result["data_schema"].schema[CONF_BRANCHES].config["options"] == choices
+    await manager.async_configure(result["flow_id"], {CONF_BRANCHES: ["CEN", "PCI"]})
+    assert set(entry.options[CONF_BRANCHES]) == {"CEN", "PCI"}
+    assert "walk_minutes" not in entry.options
+    assert aioclient_mock.call_count == 2
+
+
+async def test_unusable_walk_times_restore_all_choices_without_losing_distances(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    entry = make_config_entry(options={CONF_API_KEY: "test-key"})
+    entry.add_to_hass(hass)
+    aioclient_mock.post(
+        f"{_MATRIX}/foot-walking", json={**_distances(), "durations": [[60]]}
+    )
+    aioclient_mock.post(f"{_MATRIX}/driving-car", status=503)
+    result = await _open_options_step(hass, entry, "walking")
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"walk_minutes": 20}
+    )
+    choices = result["data_schema"].schema[CONF_BRANCHES].config["options"]
+    assert len(choices) == len(BRANCHES)
+    assert "Walk 9.5km · Drive —" in " ".join(choices[0]["label"].split())
+    assert "Showing all" in result["description_placeholders"]["routes"]
 
 
 async def test_route_key_preview_and_removal(
@@ -300,6 +361,7 @@ async def test_route_key_preview_and_removal(
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert entry.options[CONF_API_KEY] == key
+        assert entry.options[CONF_DIGEST_ROUTES] is True
         assert CONF_API_KEY not in entry_config(entry.data, entry.options)
         result = await _open_options_step(hass, entry, "routes")
         assert CONF_API_KEY not in result["data_schema"]({})
@@ -307,6 +369,7 @@ async def test_route_key_preview_and_removal(
         await hass.async_block_till_done()
         reload_entry.assert_not_awaited()
     assert CONF_API_KEY not in entry.options
+    assert CONF_DIGEST_ROUTES not in entry.options
     assert entry.options["future"]
     assert aioclient_mock.call_count == 2
 
@@ -1740,6 +1803,98 @@ async def test_setup_entities_action_and_redacted_diagnostics(
         for code in entry.options[CONF_BRANCHES]
         for category in ("Baby", "Toddler", "Preschool", "School Age", "Young Adult")
     }
+
+
+async def test_digest_routing_requires_consent_and_fixed_branch_events(
+    hass: HomeAssistant, aioclient_mock
+) -> None:
+    key = "synthetic-key"
+    entry = make_config_entry(options={CONF_BRANCHES: ["CEN"], CONF_API_KEY: key})
+    entry.add_to_hass(hass)
+    event = make_event(
+        title="Baby Storytime", age_categories=("Baby",), event_date=date(2026, 7, 20)
+    )
+    with (
+        patch.object(
+            LibraryClient, "async_fetch_feed", return_value=parsed_feed(event)
+        ),
+        patch(
+            "custom_components.free_library_events.dt_util.now",
+            return_value=datetime(2026, 7, 20, tzinfo=LOCAL_TIME_ZONE),
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        coordinator = entry.runtime_data
+        settings = {ATTR_FORCE_REFRESH: False}
+        baseline = await _render_digest(hass, settings)
+        assert baseline["metadata"]["included_count"] == 1
+        result = await _open_options_step(hass, entry, "routes")
+        assert not result["data_schema"]({})[CONF_DIGEST_ROUTES]
+        await hass.config_entries.options.async_configure(
+            result["flow_id"], {CONF_DIGEST_ROUTES: True}
+        )
+        assert entry.options[CONF_API_KEY] == key
+        other = (
+            replace(event, modality="online"),
+            replace(event, venue="Example Park", start_time=time(11)),
+            make_event(
+                event,
+                description="In bad weather the program will move indoors.",
+                start_time=time(12),
+            ),
+        )
+        coordinator.data = replace(coordinator.data, events=other)
+        await _render_digest(hass, settings)
+        assert aioclient_mock.call_count == 0
+        coordinator.data = replace(
+            coordinator.data,
+            events=(
+                *other,
+                replace(event, start_time=time(13)),
+                replace(event, start_time=time(14)),
+            ),
+        )
+        aioclient_mock.post(
+            f"{_MATRIX}/foot-walking", json=_distances(CEN=980, seconds={"CEN": 780})
+        )
+        aioclient_mock.post(f"{_MATRIX}/driving-car", status=429)
+        result = await _render_digest(hass, settings)
+        assert aioclient_mock.call_count == 2
+        assert result["metadata"]["included_count"] == 5
+        assert (
+            " ".join(result["html"].split()).count("Walk 1.0 km (13 min) · Drive —")
+            == 2
+        )
+        assert result["html"].count("OpenStreetMap contributors") == 1
+        assert key not in repr(result)
+        assert "Walk" not in repr(result["metadata"])
+        assert (
+            result["metadata"]["source_warnings"]
+            == baseline["metadata"]["source_warnings"]
+        )
+        aioclient_mock.clear_requests()
+        aioclient_mock.post(f"{_MATRIX}/foot-walking", exc=TimeoutError())
+        aioclient_mock.post(f"{_MATRIX}/driving-car", status=503)
+        failed = await _render_digest(hass, settings)
+        assert "openrouteservice" not in failed["html"]
+        assert failed["metadata"]["included_count"] == 5
+
+        async def revoke(*_):
+            hass.config_entries.async_update_entry(
+                entry, options={CONF_BRANCHES: ["CEN"]}
+            )
+            return {}, {}
+
+        with (
+            patch(
+                "custom_components.free_library_events.async_branch_routes",
+                side_effect=revoke,
+            ),
+            pytest.raises(HomeAssistantError) as error,
+        ):
+            await _render_digest(hass, settings)
+        assert error.value.translation_key == "settings_changed_during_render"
 
 
 async def test_digest_keeps_chronological_groups_when_image_download_fails(

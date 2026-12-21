@@ -9,7 +9,7 @@ from typing import Any
 import probatio
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.const import CONF_API_KEY, UnitOfLength
+from homeassistant.const import CONF_API_KEY
 from homeassistant.core import callback
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.selector import (
@@ -39,6 +39,7 @@ from .const import (
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
+    CONF_DIGEST_ROUTES,
     CONF_FILTER_MODE,
     CONF_PUBLISH_WEBCAL,
     CONF_SCAN_INTERVAL,
@@ -54,10 +55,11 @@ from .const import (
     NAME,
 )
 from .model import BRANCHES, FILTER_MODE_FITS
-from .routes import async_branch_routes
+from .routes import Route, async_branch_routes, route_label
 from .webcal import webcal_subscription_urls
 
 _REMOVE_KEY = "remove_key"
+_WALK_MINUTES = "walk_minutes"
 
 
 def _profile_fields(defaults: dict[str, Any]) -> dict[Any, Any]:
@@ -85,24 +87,33 @@ def _branch_picker(
 
 
 def _branch_choices(
-    walking: dict[str, float], driving: dict[str, float], units: UnitSystem
+    walking: dict[str, Route],
+    driving: dict[str, Route],
+    units: UnitSystem,
+    selected: list[str],
+    limit: int | None,
 ) -> list[SelectOptionDict]:
     """Sort before rounding. Missing walks follow mapped walks in directory order."""
 
-    def format_length(meters: float | None) -> str:
-        if meters is None:
-            return "—"
-        length = units.length(meters, UnitOfLength.METERS)
-        return f"{length:.1f} {units.length_unit}"
-
     choices = []
-    for code in sorted(BRANCHES, key=lambda code: walking.get(code, inf)):
-        label = BRANCHES[code].name
+    for code in sorted(
+        BRANCHES, key=lambda code: walking[code].meters if code in walking else inf
+    ):
+        walk = walking.get(code)
+        if (
+            limit is not None
+            and code not in selected
+            and (walk is None or walk.minutes is None or walk.minutes > limit)
+        ):
+            continue
+        branch = BRANCHES[code]
+        label = branch.name
         if walking or driving:
-            walk = format_length(walking.get(code))
-            drive = format_length(driving.get(code))
-            routes = f"Walk {walk} · Drive {drive}".replace(" ", "\N{NO-BREAK SPACE}")
-            label = f"{label} · {routes}"
+            # Native checkbox rows have fixed height even when labels wrap.
+            name = branch.short_name or branch.name.removesuffix(" Library")
+            label = (
+                f"{name} · {route_label(walk, driving.get(code), units, compact=True)}"
+            )
         choices.append(SelectOptionDict(value=code, label=label))
     return choices
 
@@ -237,9 +248,15 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
-# The calendar view and picker read these directly from the entry.
+# The calendar view, picker and digest read these directly from the entry.
 _LIVE_OPTIONS = frozenset(
-    {CONF_PUBLISH_WEBCAL, CONF_WEBCAL_NAME, CONF_WEBCAL_TOKEN, CONF_API_KEY}
+    {
+        CONF_PUBLISH_WEBCAL,
+        CONF_WEBCAL_NAME,
+        CONF_WEBCAL_TOKEN,
+        CONF_API_KEY,
+        CONF_DIGEST_ROUTES,
+    }
 )
 _WEBCAL_URL_UNAVAILABLE = (
     "On, but no Home Assistant address is available to build the subscription URL."
@@ -316,6 +333,8 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         del user_input
         current = normalize_options(self.config_entry.options)
         menu_options = ["branches", "routes", "behavior", "webcal"]
+        if self.config_entry.options.get(CONF_API_KEY):
+            menu_options.insert(1, "walking")
         if CONF_WEBCAL_TOKEN in current:
             menu_options.append("regenerate_webcal")
         return self.async_show_menu(
@@ -341,9 +360,13 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             if enabled and user_input.get(_REMOVE_KEY):
                 options = dict(self.config_entry.options)
                 options.pop(CONF_API_KEY)
+                options.pop(CONF_DIGEST_ROUTES, None)
                 self.automatic_reload = False
                 return self.async_create_entry(data=options)
+            current[CONF_DIGEST_ROUTES] = user_input[CONF_DIGEST_ROUTES]
             key = user_input.get(CONF_API_KEY, "").strip()
+            if enabled and not key:
+                return self._save_options(current)
             if key and key.isascii() and key.isprintable():
                 walking, driving = await async_branch_routes(self.hass, key)
                 if owner != self._entry_owner():
@@ -358,7 +381,13 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
         fields: dict[Any, Any] = {
             probatio.Optional(probatio.Secret(CONF_API_KEY)): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.PASSWORD)
-            )
+            ),
+            probatio.Required(
+                CONF_DIGEST_ROUTES,
+                default=current.get(
+                    CONF_DIGEST_ROUTES, owner[1].get(CONF_DIGEST_ROUTES, not enabled)
+                ),
+            ): BooleanSelector(),
         }
         if enabled:
             fields[probatio.Optional(_REMOVE_KEY, default=False)] = BooleanSelector()
@@ -369,17 +398,64 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             errors=errors,
         )
 
+    async def async_step_walking(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Limit this visit to nearby and previously selected branches."""
+
+        if user_input is None:
+            self._stage_options(normalize_options(self.config_entry.options))
+            return self.async_show_form(
+                step_id="walking",
+                data_schema=probatio.Schema(
+                    {
+                        probatio.Required(_WALK_MINUTES, default=20): NumberSelector(
+                            NumberSelectorConfig(
+                                min=1, step=1, mode=NumberSelectorMode.BOX
+                            )
+                        )
+                    }
+                ),
+                last_step=False,
+            )
+        return await self._open_picker(int(user_input[_WALK_MINUTES]))
+
+    async def _open_picker(self, limit: int | None = None) -> ConfigFlowResult:
+        assert self._pending is not None
+        owner, _ = self._pending
+        if owner != self._entry_owner():
+            return self.async_abort(reason="options_changed")
+        key = owner[1].get(CONF_API_KEY)
+        walking, driving = (
+            await async_branch_routes(self.hass, key) if key else ({}, {})
+        )
+        if owner != self._entry_owner():
+            return self.async_abort(reason="options_changed")
+        return self._show_branches(walking, driving, limit)
+
     def _show_branches(
-        self, walking: dict[str, float], driving: dict[str, float]
+        self,
+        walking: dict[str, Route],
+        driving: dict[str, Route],
+        limit: int | None = None,
     ) -> ConfigFlowResult:
         """Keep the same distances and selection on a validation retry."""
 
         assert self._pending is not None
         owner, current = self._pending
-        self._choices = _branch_choices(walking, driving, self.hass.config.units)
+        prefix = ""
+        if limit is not None:
+            if any(route.minutes is not None for route in walking.values()):
+                prefix = f"Walks up to {limit} min plus your selected branches. Open Library branches to see all.\n\n"
+            else:
+                limit = None
+                prefix = "Walking times unavailable. Showing all branches.\n\n"
+        self._choices = _branch_choices(
+            walking, driving, self.hass.config.units, current[CONF_BRANCHES], limit
+        )
         if walking or driving:
             self._route_note = (
-                "Routes from home. Available walks appear first, shortest to longest.\n\n"
+                "Estimates from home, shortest walk first. Driving times exclude live traffic.\n\n"
                 "© [openrouteservice.org](https://openrouteservice.org/) by HeiGIT | "
                 "Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)"
             )
@@ -394,8 +470,9 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             )
         else:
             self._route_note = (
-                "For walking and driving distances from home, set up Route distances."
+                "For walking and driving estimates from home, set up Route distances."
             )
+        self._route_note = prefix + self._route_note
         return self._branch_form(current[CONF_BRANCHES], {})
 
     def _branch_form(
@@ -422,14 +499,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
 
         if user_input is None:
             self._stage_options(normalize_options(self.config_entry.options))
-            key = self.config_entry.options.get(CONF_API_KEY)
-            walking, driving = (
-                await async_branch_routes(self.hass, key) if key else ({}, {})
-            )
-            assert self._pending is not None
-            if self._pending[0] != self._entry_owner():
-                return self.async_abort(reason="options_changed")
-            return self._show_branches(walking, driving)
+            return await self._open_picker()
 
         assert self._pending is not None
         owner, current = self._pending

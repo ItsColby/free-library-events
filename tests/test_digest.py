@@ -2318,12 +2318,17 @@ class DigestTests(unittest.TestCase):
             reference_date=date(2026, 7, 19),
             events=events,
             distance_by_branch_code={"SWK": 100.0, "CEN": 10_000.0},
+            routes={"SWK": "Walk 1 min", "CEN": "Walk 2 hr"},
         )
 
         metadata = payload["metadata"]
         self.assertLessEqual(metadata["html_bytes"], digest.MAX_DIGEST_HTML_BYTES)
         self.assertTrue(metadata["distance_priority_used"])
         self.assertGreater(metadata["compact_card_count"], 0)
+        self.assertEqual(
+            payload["html"].count("Walk "),
+            metadata["compact_card_count"] + len(metadata["full_card_event_ids"]),
+        )
         self.assertTrue(metadata["full_card_event_ids"])
         self.assertTrue(
             all(":SWK:" in identity for identity in metadata["full_card_event_ids"])

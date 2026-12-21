@@ -61,6 +61,7 @@ class Branch:
     address: str
     latitude: float
     longitude: float
+    short_name: str = ""
 
     @property
     def rss_url(self) -> str:
@@ -156,6 +157,7 @@ BRANCHES = {
             "2000 East Washington Lane, Philadelphia, PA 19138-1344",
             40.067167,
             -75.157694,
+            short_name="West Oak Lane",
         ),
         Branch(
             "ESW",
@@ -240,6 +242,7 @@ BRANCHES = {
             "68 West Chelten Avenue, Philadelphia, PA 19144-2795",
             40.034068,
             -75.17603,
+            short_name="Northwest Regional",
         ),
         Branch(
             "KDR",
@@ -275,6 +278,7 @@ BRANCHES = {
             "1500 Spring Garden Street, Suite 230, Philadelphia, PA 19130-4067",
             39.96234,
             -75.16398,
+            short_name="LAMP",
         ),
         Branch(
             "LEH",
@@ -303,6 +307,7 @@ BRANCHES = {
             "125 South 52nd Street, Philadelphia, PA 19139-3408",
             39.95747,
             -75.225064,
+            short_name="West Philadelphia",
         ),
         Branch(
             "MPS",
