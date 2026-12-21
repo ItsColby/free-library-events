@@ -21,6 +21,12 @@ The coordinator lives in `ConfigEntry.runtime_data`. Entry setup refreshes the s
 
 See [tests by contract](development.md#start-with-the-affected-contract).
 
+## Branch selection
+
+The options flow reads the optional routing key directly from entry options. The key stays out of runtime configuration and diagnostics. Existing entries need no migration. The [route client](../custom_components/free_library_events/routes.py) makes two concurrent [matrix requests](https://giscience.github.io/openrouteservice/api-reference/endpoints/matrix/) only when opening a keyed checklist or previewing a key. Each has its own timeout and size limit, with no redirects or automatic retries. A missing cell affects one branch. A malformed row drops that travel mode because the response identifies branches by position.
+
+Each form holds its own results through validation retries. Saving checks the entry against the snapshot taken before the lookup. A concurrent change aborts the save. A proposed key requires a successful route and confirmation in the checklist. Canceling discards the preview. Removing the key leaves branch selections intact.
+
 ## Acquisition must prove its horizon
 
 A source is a branch and official age-category pair keyed as `branch_code:age_category`. Each refresh plans sources using the birth date and Home Assistant's local date through 90 days ahead. For minors it adds all minor categories to find explicitly inclusive events. Adult and senior sources follow the overlapping local age windows. The plan keeps categories on both sides of any life-stage boundary in the horizon. Coverage recovery targets the [digest week's Sunday](usage.md#render-and-send-a-weekly-digest).

@@ -2,27 +2,19 @@
 
 from __future__ import annotations
 
-from math import inf, isfinite
+from math import inf
 from secrets import token_urlsafe
 from typing import Any
 
 import probatio
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
-from homeassistant.const import (
-    CONF_LATITUDE,
-    CONF_LOCATION,
-    CONF_LONGITUDE,
-    CONF_RADIUS,
-    UnitOfLength,
-)
+from homeassistant.const import CONF_API_KEY, UnitOfLength
 from homeassistant.core import callback
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DateSelector,
-    LocationSelector,
-    LocationSelectorConfig,
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
@@ -31,11 +23,12 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
     SelectSelectorMode,
     TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
 )
 from homeassistant.util.unit_system import UnitSystem
 
 from .config import (
-    branch_distances,
     normalize_branches,
     normalize_options,
     normalize_profile,
@@ -61,10 +54,10 @@ from .const import (
     NAME,
 )
 from .model import BRANCHES, FILTER_MODE_FITS
+from .routes import async_branch_routes
 from .webcal import webcal_subscription_urls
 
-_OTHER_BRANCHES = "other_branches"
-_DEFAULT_RADIUS_METERS = 5000
+_REMOVE_KEY = "remove_key"
 
 
 def _profile_fields(defaults: dict[str, Any]) -> dict[Any, Any]:
@@ -92,25 +85,26 @@ def _branch_picker(
 
 
 def _branch_choices(
-    location: dict[str, float], units: UnitSystem
-) -> dict[str, list[SelectOptionDict]]:
-    """Group by the unrounded radius and keep every branch selectable."""
+    walking: dict[str, float], driving: dict[str, float], units: UnitSystem
+) -> list[SelectOptionDict]:
+    """Sort before rounding. Missing walks follow mapped walks in directory order."""
 
-    distances = branch_distances(
-        BRANCHES.values(), location[CONF_LATITUDE], location[CONF_LONGITUDE]
-    )
-    groups: dict[str, list[SelectOptionDict]] = {CONF_BRANCHES: [], _OTHER_BRANCHES: []}
-    for code in sorted(BRANCHES, key=lambda code: distances.get(code, inf)):
+    def format_length(meters: float | None) -> str:
+        if meters is None:
+            return "—"
+        length = units.length(meters, UnitOfLength.METERS)
+        return f"{length:.1f} {units.length_unit}"
+
+    choices = []
+    for code in sorted(BRANCHES, key=lambda code: walking.get(code, inf)):
         label = BRANCHES[code].name
-        meters = distances.get(code)
-        group = _OTHER_BRANCHES
-        if meters is not None:
-            length = units.length(meters, UnitOfLength.METERS)
-            label = f"{label} · {length:.1f} {units.length_unit}"
-            if meters <= location[CONF_RADIUS]:
-                group = CONF_BRANCHES
-        groups[group].append(SelectOptionDict(value=code, label=label))
-    return groups
+        if walking or driving:
+            walk = format_length(walking.get(code))
+            drive = format_length(driving.get(code))
+            routes = f"Walk {walk} · Drive {drive}".replace(" ", "\N{NO-BREAK SPACE}")
+            label = f"{label} · {routes}"
+        choices.append(SelectOptionDict(value=code, label=label))
+    return choices
 
 
 def _behavior_schema(defaults: dict[str, Any]) -> probatio.Schema:
@@ -243,10 +237,9 @@ class FreeLibraryEventsConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
 
-# The calendar view reads these from the entry on every request, so changing only
-# them needs no reload.
-WEBCAL_ONLY_OPTIONS = frozenset(
-    {CONF_PUBLISH_WEBCAL, CONF_WEBCAL_NAME, CONF_WEBCAL_TOKEN}
+# The calendar view and picker read these directly from the entry.
+_LIVE_OPTIONS = frozenset(
+    {CONF_PUBLISH_WEBCAL, CONF_WEBCAL_NAME, CONF_WEBCAL_TOKEN, CONF_API_KEY}
 )
 _WEBCAL_URL_UNAVAILABLE = (
     "On, but no Home Assistant address is available to build the subscription URL."
@@ -270,10 +263,11 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     """Manage optional behavior and calendar publication."""
 
     _pending: tuple[_EntryOwner, dict[str, Any]] | None = None
-    _choices: dict[str, list[SelectOptionDict]]
+    _choices: list[SelectOptionDict]
+    _route_note: str
 
     def _save_options(self, normalized_options: dict[str, Any]) -> ConfigFlowResult:
-        """Save options, reloading unless only live-read webcal keys changed."""
+        """Save options, reloading only for runtime changes."""
 
         entry = self.config_entry
         options = updated_entry_options(entry.options, normalized_options)
@@ -287,7 +281,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             for key in current.keys() | options.keys()
             if current.get(key, _MISSING) != options.get(key, _MISSING)
         }
-        self.automatic_reload = not changed <= WEBCAL_ONLY_OPTIONS
+        self.automatic_reload = not changed <= _LIVE_OPTIONS
         return self.async_create_entry(data=options)
 
     def _entry_owner(self) -> _EntryOwner:
@@ -321,7 +315,7 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         del user_input
         current = normalize_options(self.config_entry.options)
-        menu_options = ["branches", "behavior", "webcal"]
+        menu_options = ["branches", "routes", "behavior", "webcal"]
         if CONF_WEBCAL_TOKEN in current:
             menu_options.append("regenerate_webcal")
         return self.async_show_menu(
@@ -330,85 +324,124 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
             description_placeholders=self._webcal_placeholders(current),
         )
 
-    async def async_step_branches(
+    async def async_step_routes(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Use the map only to prepare the branch list for review."""
+        """Preview a new key in the picker before replacing any saved key."""
 
-        location = {
-            CONF_LATITUDE: self.hass.config.latitude,
-            CONF_LONGITUDE: self.hass.config.longitude,
-            CONF_RADIUS: _DEFAULT_RADIUS_METERS,
-        }
+        if self._pending is None:
+            self._stage_options(normalize_options(self.config_entry.options))
+        assert self._pending is not None
+        owner, current = self._pending
+        if owner != self._entry_owner():
+            return self.async_abort(reason="options_changed")
+        enabled = bool(self.config_entry.options.get(CONF_API_KEY))
         errors: dict[str, str] = {}
         if user_input is not None:
-            location = user_input[CONF_LOCATION]
-            radius = location.get(CONF_RADIUS, 0)
-            if isfinite(radius) and radius > 0:
-                self._choices = _branch_choices(location, self.hass.config.units)
-                self._stage_options(normalize_options(self.config_entry.options))
-                return await self.async_step_review_branches()
-            errors["base"] = "invalid_radius"
-            location = {**location, CONF_RADIUS: _DEFAULT_RADIUS_METERS}
+            if enabled and user_input.get(_REMOVE_KEY):
+                options = dict(self.config_entry.options)
+                options.pop(CONF_API_KEY)
+                self.automatic_reload = False
+                return self.async_create_entry(data=options)
+            key = user_input.get(CONF_API_KEY, "").strip()
+            if key and key.isascii() and key.isprintable():
+                walking, driving = await async_branch_routes(self.hass, key)
+                if owner != self._entry_owner():
+                    return self.async_abort(reason="options_changed")
+                if walking or driving:
+                    current[CONF_API_KEY] = key
+                    return self._show_branches(walking, driving)
+                errors["base"] = "routes_unavailable"
+            else:
+                errors[CONF_API_KEY] = "invalid_key"
 
+        fields: dict[Any, Any] = {
+            probatio.Optional(probatio.Secret(CONF_API_KEY)): TextSelector(
+                TextSelectorConfig(type=TextSelectorType.PASSWORD)
+            )
+        }
+        if enabled:
+            fields[probatio.Optional(_REMOVE_KEY, default=False)] = BooleanSelector()
+        return self.async_show_form(
+            step_id="routes",
+            data_schema=probatio.Schema(fields),
+            description_placeholders={"account_url": "https://account.heigit.org/"},
+            errors=errors,
+        )
+
+    def _show_branches(
+        self, walking: dict[str, float], driving: dict[str, float]
+    ) -> ConfigFlowResult:
+        """Keep the same distances and selection on a validation retry."""
+
+        assert self._pending is not None
+        owner, current = self._pending
+        self._choices = _branch_choices(walking, driving, self.hass.config.units)
+        if walking or driving:
+            self._route_note = (
+                "Routes from home. Available walks appear first, shortest to longest.\n\n"
+                "© [openrouteservice.org](https://openrouteservice.org/) by HeiGIT | "
+                "Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)"
+            )
+            if len(walking) < len(BRANCHES) or len(driving) < len(BRANCHES):
+                self._route_note = (
+                    "A dash means the route is unavailable. " + self._route_note
+                )
+        elif owner[1].get(CONF_API_KEY):
+            self._route_note = (
+                "Routes unavailable. Reopen Library branches to retry "
+                "or check your key under Route distances."
+            )
+        else:
+            self._route_note = (
+                "For walking and driving distances from home, set up Route distances."
+            )
+        return self._branch_form(current[CONF_BRANCHES], {})
+
+    def _branch_form(
+        self, selected: list[str], errors: dict[str, str]
+    ) -> ConfigFlowResult:
         return self.async_show_form(
             step_id="branches",
             data_schema=probatio.Schema(
                 {
-                    probatio.Required(
-                        CONF_LOCATION, default=location
-                    ): LocationSelector(LocationSelectorConfig(radius=True))
+                    probatio.Required(CONF_BRANCHES, default=selected): _branch_picker(
+                        self._choices, SelectSelectorMode.LIST
+                    )
                 }
             ),
+            description_placeholders={"routes": self._route_note},
             errors=errors,
-            last_step=False,
+            last_step=True,
         )
 
-    async def async_step_review_branches(
+    async def async_step_branches(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Save only the explicit selections, including those outside the circle."""
+        """Show all branches, even if the routing service is unavailable."""
+
+        if user_input is None:
+            self._stage_options(normalize_options(self.config_entry.options))
+            key = self.config_entry.options.get(CONF_API_KEY)
+            walking, driving = (
+                await async_branch_routes(self.hass, key) if key else ({}, {})
+            )
+            assert self._pending is not None
+            if self._pending[0] != self._entry_owner():
+                return self.async_abort(reason="options_changed")
+            return self._show_branches(walking, driving)
 
         assert self._pending is not None
         owner, current = self._pending
         if owner != self._entry_owner():
             return self.async_abort(reason="options_changed")
-        selected = current[CONF_BRANCHES]
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            selected = user_input.get(CONF_BRANCHES, []) + user_input.get(
-                _OTHER_BRANCHES, []
+        try:
+            current[CONF_BRANCHES] = normalize_branches(user_input)
+        except ValueError as err:
+            return self._branch_form(
+                user_input.get(CONF_BRANCHES, []), {"base": str(err)}
             )
-            try:
-                current[CONF_BRANCHES] = normalize_branches({CONF_BRANCHES: selected})
-            except ValueError as err:
-                errors["base"] = str(err)
-            else:
-                return self._save_options(current)
-
-        fields = {}
-        for key, choices in self._choices.items():
-            if not choices:
-                continue
-            checked = [item["value"] for item in choices if item["value"] in selected]
-            mode = (
-                SelectSelectorMode.LIST
-                if key == CONF_BRANCHES
-                else SelectSelectorMode.DROPDOWN
-            )
-            fields[probatio.Optional(key, default=checked)] = _branch_picker(
-                choices, mode
-            )
-        return self.async_show_form(
-            step_id="review_branches",
-            data_schema=probatio.Schema(fields),
-            description_placeholders={
-                "count": str(len(self._choices[CONF_BRANCHES])),
-                "total": str(len(BRANCHES)),
-            },
-            errors=errors,
-            last_step=True,
-        )
+        return self._save_options(current)
 
     async def async_step_behavior(
         self, user_input: dict[str, Any] | None = None

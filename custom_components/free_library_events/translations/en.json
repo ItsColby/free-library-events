@@ -49,24 +49,25 @@
         "description": "To change the person’s name or birth date, open Reconfigure on the integration entry.\n\nCalendar subscription: {webcal_status}",
         "menu_options": {
           "branches": "Library branches",
+          "routes": "Route distances",
           "behavior": "Matching and timing",
           "webcal": "Calendar subscription",
           "regenerate_webcal": "Regenerate calendar subscription URL"
         }
       },
       "branches": {
-        "title": "Find nearby libraries",
-        "description": "Start at home, search for an address or ZIP code, or move the pin. Adjust the radius in meters, then review the branches. The search area is temporary.",
+        "title": "Choose library branches",
+        "description": "{routes}",
         "data": {
-          "location": "Search area"
+          "branches": "Select at least one branch for both calendars and the weekly digest"
         }
       },
-      "review_branches": {
-        "title": "Choose library branches",
-        "description": "The circle includes **{count}** of {total} branches. Distances are straight-line estimates from the pin. Select at least one branch for both calendars and the weekly digest.",
+      "routes": {
+        "title": "Route distances",
+        "description": "Enter a [free HeiGIT key]({account_url}) to preview walking and driving distances. Opening the preview or Library branches with a key sends your Home Assistant home coordinates and every branch location to openrouteservice. Save the branch list to keep the key.",
         "data": {
-          "branches": "Inside the circle",
-          "other_branches": "Other branches"
+          "api_key": "Openrouteservice API key",
+          "remove_key": "Remove the saved key and turn off distances"
         }
       },
       "behavior": {
@@ -105,7 +106,8 @@
       }
     },
     "error": {
-      "invalid_radius": "Enter a radius greater than zero meters.",
+      "invalid_key": "Enter a valid openrouteservice API key.",
+      "routes_unavailable": "No routes returned. Check your key and quota or try again later. You can still select Library branches without distances.",
       "branch_required": "Choose at least one library branch.",
       "invalid_branches": "Choose branches from the supplied list.",
       "invalid_filter_mode": "Choose Strict, Recommended, or Broad.",

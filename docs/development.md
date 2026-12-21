@@ -23,7 +23,7 @@ Use public synthetic test inputs. Keep household recipients, profiles, subscript
 
 Keep identity, settings, action-response fields, and their consumers aligned. A changed schema or unique ID needs a migration or explicit compatibility decision.
 
-Check the [branch registry](../custom_components/free_library_events/model.py) against the [Free Library directory](https://libwww.freelibrary.org/locations/) and [RSS selector](https://libwww.freelibrary.org/rss/). Match names and addresses to branch codes, verify each new feed, and keep Parkway Central departments under CEN. Approximate coordinates for digest prioritization come from the [city library map](https://services3.arcgis.com/9nfxWATFamVUTTGb/ArcGIS/rest/services/Free_Libraries_2/FeatureServer/29) and the [LAMP location](https://mapcarta.com/N3499206770).
+Check the [branch registry](../custom_components/free_library_events/model.py) against the [Free Library directory](https://libwww.freelibrary.org/locations/) and [RSS selector](https://libwww.freelibrary.org/rss/). Match names and addresses to branch codes, verify each new feed, and keep Parkway Central departments under CEN. Approximate coordinates for routing and digest prioritization come from the [city library map](https://services3.arcgis.com/9nfxWATFamVUTTGb/ArcGIS/rest/services/Free_Libraries_2/FeatureServer/29) and the [LAMP location](https://mapcarta.com/N3499206770).
 
 ## Run the checks locally
 
