@@ -7,6 +7,9 @@ requires-python = ">=3.14.2"
 strict = true
 files = ["custom_components/free_library_events"]
 
+[tool.pyright]
+typeCheckingMode = "basic"
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
