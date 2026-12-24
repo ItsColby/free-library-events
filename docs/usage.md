@@ -1,7 +1,5 @@
 # Use Free Library Events
 
-Start by [installing the integration](../README.md#install-and-add-your-profile).
-
 ## Adjust your profile and matching
 
 Open **Free Library Events** in **Settings > Devices & services**.
@@ -137,7 +135,7 @@ The integration stores images in `.free_library_events_email` under the authenti
 
 Send immediately after rendering. `metadata.image_expires_at` reports the scheduled one-hour expiry when files were stored. See [image fallback and cleanup](architecture.md#a-digest-is-a-response-with-optional-temporary-files).
 
-Embedding supports GIF, JPEG, PNG, and WebP, with at most 12 unique images, 3 MiB per image, and 15 MiB total. On Mondays, the integration [prepares matching images](architecture.md#a-digest-is-a-response-with-optional-temporary-files) in memory during a regular feed refresh, within these same limits. Preparation runs even if you never request attachments. The Sunday example above and Monday sends before the first eligible refresh rely on downloads at render time.
+Embedding supports GIF, JPEG, PNG, and WebP, within the count and size limits in [`email_images.py`](../custom_components/free_library_events/email_images.py). On Mondays, the integration [prepares matching images](architecture.md#a-digest-is-a-response-with-optional-temporary-files) in memory during a regular feed refresh, within these same limits. Preparation runs even if you never request attachments. The Sunday example above and Monday sends before the first eligible refresh rely on downloads at render time.
 
 The action downloads missing or expired images when embedding is on. If the publisher challenges both requests, the email references the remote image and its display depends on the mail client. With embedding off, full cards may reference remote publisher images that the mail client can fetch.
 
@@ -164,7 +162,7 @@ For a missing image, compare `metadata.image_preparation` with the render's down
 
 The snapshot counts attempted requests and shows how many stored images are still fresh or have expired. In `error_category_counts`, `cloudflare_challenge` means Cloudflare marked the response as a challenge. A plain forbidden response appears as `http_403`. `cache_policy` means the response lacked a usable caching policy, and `already_expired` means it was stale on arrival. The snapshot omits event names, URLs and response headers.
 
-The email is limited to 80,000 HTML bytes and 100 events. It may shorten descriptions [while preserving source highlights](architecture.md#occurrence-identity), compact cards, or omit matches and report how many. When space is constrained, distance from Home Assistant's configured location helps prioritize branches locally. The subject's count and `included_count` still describe all matches, and the calendars keep their full results.
+The email has HTML size and event limits, set in [`digest.py`](../custom_components/free_library_events/digest.py). It may shorten descriptions [while preserving source highlights](architecture.md#occurrence-identity), compact cards, or omit matches and report how many. When space is constrained, distance from Home Assistant's configured location helps prioritize branches locally. The subject's count and `included_count` still describe all matches, and the calendars keep their full results.
 
 ## Check coverage and recover
 
@@ -193,14 +191,8 @@ After a complete failure, the native calendar becomes unavailable. **Status** re
 
 For direct subscription troubleshooting, HTTP `404` means the token does not match an enabled, loaded entry; `304` means the conditional request found no change. Opening the URL successfully proves reachability from that client only.
 
-If the problem persists, download the integration's diagnostics and report the Home Assistant version, integration version, relevant official event links, and reproduction steps in the [issue tracker](https://github.com/ItsColby/free-library-events/issues). Diagnostics redact the configured name, birth date, and calendar name, and omit the subscription token. Keep names, birth dates, subscription URLs, and private Home Assistant details out of the issue and any attachments.
-
 ## Privacy and removal
 
 The display name and birth date stay in Home Assistant configuration and are not sent to the library. Feed requests reveal selected branches and age categories to the library, together with ordinary network request information. The configured Home Assistant location is used locally for email layout priority. It is not sent to the library. [Optional route lookups](#adjust-your-profile-and-matching) send your home coordinates to openrouteservice. Rendered digests contain the person's name and age, so notification recipients and retained automation traces may receive that information. See [subscription security](#subscribe-from-another-calendar-app) for what its URL exposes.
-
-1. Disable any automations or scripts that render or send its digest, and remove subscriptions from calendar apps you no longer want to use.
-2. In **Settings > Devices & services > Free Library Events**, use the entry's three-dot menu and select **Delete**. Its entities are unloaded, and its subscription URL no longer serves a feed.
-3. In **Settings > Marketplace**, open Free Library Events, use the three-dot menu, select [**Uninstall**](https://www.home-assistant.io/integrations/marketplace/), and restart Home Assistant. For a manual installation, remove only `custom_components/free_library_events` from your Home Assistant configuration directory and restart.
 
 Delivered email, calendar copies, Home Assistant backups, and retained history or traces survive uninstall. [Temporary image cleanup](#include-inline-event-images) can still be pending. To clean up image leftovers manually, remove only this integration's `.free_library_events_email` directory in the media directory it used and its fallback directory under `www`, if present.
