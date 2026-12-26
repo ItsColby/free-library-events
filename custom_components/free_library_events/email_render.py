@@ -33,7 +33,7 @@ MAX_CALENDAR_DETAILS_CHARS = 1_200
 MAX_CALENDAR_URL_LENGTH = 4_096
 MAX_EVENT_CHIPS = 5
 EMAIL_CONTENT_WIDTH = 680
-EMAIL_POSTER_IMAGE_WIDTH = 440
+EMAIL_POSTER_IMAGE_WIDTH = 260
 _SOURCE_NOTE = (
     "Some feed requests failed or have unresolved coverage limits. "
     "Use the official branch calendars to check for other events."
@@ -128,6 +128,17 @@ def event_location_note(event: Event) -> str:
     return ""
 
 
+def _card_time(event: Event) -> str:
+    """Shorten the official time: no :00, and a shared AM or PM named once."""
+
+    label = format_event_time(event).replace(":00 ", " ")
+    start, _separator, end = label.partition(f" {EN_DASH} ")
+    for meridiem in (" AM", " PM"):
+        if start.endswith(meridiem) and end.endswith(meridiem):
+            return f"{start.removesuffix(meridiem)}{EN_DASH}{end}"
+    return label
+
+
 def _event_location_parts(event: Event) -> tuple[str, str]:
     """Return a destination label and its unlinked attendance and host context."""
 
@@ -162,7 +173,7 @@ def _event_location_html(event: Event) -> str:
         label = (
             '<a class="event-location-link" '
             f'href="{html.escape(directions, quote=True)}" '
-            'style="display:inline-block;padding:5px 0;color:#202124;'
+            'style="display:inline;padding:3px 0;color:#202124;'
             "text-decoration:underline;"
             'text-decoration-color:#c4c7c5;text-underline-offset:3px">'
             f"{label}</a>"
@@ -703,7 +714,7 @@ def render_event_card(
     <tr><td bgcolor="#ffffff" style="padding:14px 18px 15px;background:#ffffff;border:1px solid #e3e7ee;border-radius:12px;overflow-wrap:anywhere;word-break:break-word">
       <h3 class="event-title" style="margin:0 0 5px;color:#202124;font-size:19px;line-height:130%"><span aria-hidden="true">{icon_for(event)}</span> <a href="{event_url}" style="color:#174ea6;text-decoration:underline">{html.escape(display_title)}</a></h3>
       <div class="event-meta" style="font-size:14px;font-weight:700;color:#202124;line-height:145%">
-        <div class="event-time">{format_event_time(event)}</div>
+        <div class="event-time">{_card_time(event)}</div>
         <div class="event-location" style="margin:2px 0 0">{location_html}</div>
       </div>
       {_event_audience_html(event)}
@@ -731,7 +742,7 @@ def render_event_card(
             'alt="View official event details for '
             f'{html.escape(display_title, quote=True)}" '
             f'style="display:block;width:100%;max-width:{max_width};'
-            f'height:auto;margin:{margin};border:0;border-radius:13px 13px 0 0">'
+            f'height:auto;margin:{margin};border:0">'
             "</a></td></tr>"
         )
     shortened_note = ""
@@ -753,18 +764,18 @@ def render_event_card(
     <table class="event-card-shell" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse">
     <tr><td style="padding:0 0 12px">
       <table class="event-card-table" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width:100%;border-collapse:separate;border-spacing:0;background:#ffffff;border:1px solid #e3e7ee;border-radius:14px;overflow:hidden">
-      {event_image}
       <tr>
       <td class="event-heading-cell" colspan="2" valign="top" style="padding:16px 20px 14px;overflow-wrap:anywhere;word-break:break-word">
         <h3 class="event-title" style="margin:0 0 6px;color:#202124;font-size:22px;line-height:125%"><span aria-hidden="true">{icon_for(event)}</span> <a href="{event_url}" style="color:#174ea6;text-decoration:underline;text-decoration-color:#a8c7fa;text-underline-offset:3px">{html.escape(display_title)}</a></h3>
         <div class="event-meta" style="font-size:16px;font-weight:700;color:#202124;line-height:145%">
-          <div class="event-time">{format_event_time(event)}</div>
+          <div class="event-time">{_card_time(event)}</div>
           <div class="event-location" style="margin:2px 0 0">{location_html}</div>
         </div>
         {_event_audience_html(event)}
         {_event_chips_html(event)}
       </td>
       </tr>
+      {event_image}
       {body}
       </table>
     </td></tr>
@@ -908,12 +919,10 @@ html,body {{color-scheme:only light}}
   .email-content {{padding:18px 0!important}}
   .email-footer {{padding:16px!important;font-size:14px!important}}
   .event-day-title {{font-size:19px!important}}
-  .event-poster-image-cell img {{width:100%!important;max-width:100%!important;height:auto!important;margin:0 auto!important}}
   .event-hero-image-cell img {{width:100%!important;max-width:100%!important;height:auto!important}}
   .event-heading-cell {{width:auto!important;max-width:none!important;padding:14px 14px 12px!important}}
   .event-title {{font-size:20px!important;line-height:125%!important}}
   .event-meta {{font-size:15px!important;line-height:145%!important}}
-  .event-location-link {{display:inline-block!important;padding:13px 0!important}}
   .event-audience {{margin-top:8px!important;font-size:14px!important}}
   .event-highlights {{margin-top:6px!important}}
   .event-highlights span {{padding:5px 7px!important;font-size:13px!important}}
@@ -997,7 +1006,7 @@ def render_plain_text(
             lines.extend(
                 [
                     (
-                        f"{format_event_time(event)} | "
+                        f"{_card_time(event)} | "
                         f"{bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH)}"
                     ),
                     location_line,

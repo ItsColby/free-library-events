@@ -1509,12 +1509,6 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(payload["message"].count("WEDNESDAY, JULY 22"), 1)
         self.assertIn("text-decoration:underline", payload["html"])
         self.assertIn("@media only screen and (max-width:620px)", payload["html"])
-        self.assertIn(
-            ".event-poster-image-cell img "
-            "{width:100%!important;max-width:100%!important;"
-            "height:auto!important;margin:0 auto!important}",
-            payload["html"],
-        )
         self.assertIn("@media only screen and (max-width:390px)", payload["html"])
         self.assertIn(
             'class="event-location-link" href=',
@@ -1654,7 +1648,7 @@ class DigestTests(unittest.TestCase):
             card,
         )
         self.assertEqual(payload["metadata"]["scanned_count"], 1)
-        self.assertIn(f"10:30 AM {model.EN_DASH} 11:30 AM", card)
+        self.assertIn(f"10:30{model.EN_DASH}11:30 AM", card)
         self.assertNotIn(model.BRANCHES["CEN"].address, card)
         self.assertIn(
             "https://www.google.com/maps/search/?api=1&amp;query=Parkway+Central+Library",
@@ -1664,7 +1658,7 @@ class DigestTests(unittest.TestCase):
 
         message = payload["message"]
         self.assertIn(
-            f"10:30 AM {model.EN_DASH} 11:30 AM | Baby & Toddler Storytime!",
+            f"10:30{model.EN_DASH}11:30 AM | Baby & Toddler Storytime!",
             message,
         )
         self.assertNotIn(model.BRANCHES["CEN"].address, message)
@@ -2173,7 +2167,34 @@ class DigestTests(unittest.TestCase):
                     query["location"], [email_render.event_calendar_location(event)]
                 )
 
-    def test_image_layout_uses_hero_or_media_first_poster_rows(self) -> None:
+    def test_card_times_name_a_shared_meridiem_once(self) -> None:
+        day = date(2026, 7, 20)
+        cases = (
+            (time(10, 30), time(11, 30), "10:30\u201311:30 AM"),
+            (time(10), time(11), "10\u201311 AM"),
+            (time(11), time(13), "11 AM \u2013 1 PM"),
+            (time(12), time(13), "12\u20131 PM"),
+            (time(9), time(17), "9 AM \u2013 5 PM"),
+            (time(11, 15), None, "11:15 AM"),
+            (time(14), None, "2 PM"),
+        )
+        for start, end, expected in cases:
+            event = make_event(
+                event_date=day,
+                start_time=start,
+                end_at=datetime.combine(day, end) if end else None,
+            )
+            card = digest._build_card(event)
+            for compact in (False, True):
+                with self.subTest(expected=expected, compact=compact):
+                    self.assertIn(
+                        f'<div class="event-time">{expected}</div>',
+                        email_render.render_event_card(
+                            card, duration_minutes=60, compact=compact
+                        ),
+                    )
+
+    def test_image_layout_follows_the_heading_with_a_smaller_poster(self) -> None:
         event = make_event(
             title="Family activity",
             event_date=date(2026, 7, 20),
@@ -2194,16 +2215,23 @@ class DigestTests(unittest.TestCase):
         self.assertIn(f'width="{email_render.EMAIL_CONTENT_WIDTH}"', hero)
         self.assertIn("width:100%;max-width:100%;height:auto", hero)
         self.assertIn('class="event-poster-image-cell" colspan="2"', poster)
-        self.assertIn('width="440" align="center"', poster)
+        width = email_render.EMAIL_POSTER_IMAGE_WIDTH
+        self.assertIn(f'width="{width}" align="center"', poster)
         self.assertIn(
-            "width:100%;max-width:440px;height:auto;margin:0 auto",
+            f"width:100%;max-width:{width}px;height:auto;margin:0 auto",
             poster,
         )
         self.assertIn('class="event-heading-cell" colspan="2"', poster)
-        self.assertLess(
-            poster.index('class="event-poster-image-cell"'),
-            poster.index('class="event-heading-cell"'),
-        )
+        for layout, card_html in (("hero", hero), ("poster", poster)):
+            with self.subTest(layout=layout):
+                self.assertLess(
+                    card_html.index('class="event-heading-cell"'),
+                    card_html.index(f'class="event-{layout}-image-cell"'),
+                )
+                self.assertLess(
+                    card_html.index(f'class="event-{layout}-image-cell"'),
+                    card_html.index('class="event-body-cell"'),
+                )
 
     def test_event_cap_ranks_once_and_preserves_chronological_order_and_ties(
         self,
