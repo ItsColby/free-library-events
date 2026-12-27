@@ -37,7 +37,7 @@ The [coordinator](../custom_components/free_library_events/coordinator.py) expan
 
 After digest recovery, the coordinator uses remaining expansion slots for capped feeds that lack coverage through the 90-day planning horizon. That horizon selects feeds, not a cutoff for returned events. Each loaded coordinator attempts this at most once per source per local day. A source can go unqueried if earlier sources use all the slots. The coordinator keeps those rows apart from the source statuses: they add events but no coverage evidence, and a failure there cannot mark a week incomplete. Only rows on or after the base feed's last date are used, because the base feed is newer before it. The type feeds are capped too, so a frequent series such as storytimes can hide its later dates until nearer ones pass. The publisher's series feeds list some of them.
 
-Availability marks come only from feed titles and descriptions. The publisher's event and calendar pages answer automated requests with a Cloudflare challenge (HTTP 403), so a status shown only there cannot be read.
+Availability marks come only from feed titles and descriptions. The integration misses statuses shown only on the publisher's event or calendar pages.
 
 Without proof from expansion, a `BranchFeed` can prove coverage only if every published row parsed. Below the cap defined by [`BranchFeed.covers_through`](../custom_components/free_library_events/api.py), that is sufficient. A capped feed must also be date-ordered and end **strictly later** than the requested date.
 
