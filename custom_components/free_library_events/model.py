@@ -1394,6 +1394,43 @@ def event_is_active(event: Event) -> bool:
     return INACTIVE_TITLE_RE.search(event.title) is None
 
 
+_AVAILABILITY_SUBJECT = r"(?:session|class|event|program|workshop|registration)"
+_FULL_TITLE_RE = re.compile(
+    rf"\bsold[\s-]*out\b|\b{_AVAILABILITY_SUBJECT}\s+(?:is\s+)?full"
+    r"(?=\s*(?:$|[:;,.!*)\]])|\s+[-\u2013\u2014]\s)"
+    r"|[*(\[]\s*full\s*[*)\]]|^full(?:\s*:|\s+[-\u2013\u2014]\s)"
+    r"|(?::|\s[-\u2013\u2014])\s*full$",
+    re.IGNORECASE,
+)
+# "Full of music" and "full for March" say nothing about this occurrence.
+_FULL_TEXT_RE = re.compile(
+    r"(?:^|[.!?\n])\s*(?:\*+\s*)?(?:"
+    # Allow a lead-in such as "Please note:", but not a condition.
+    r"(?:(?!\b(?:if|when|once|until|unless|after|before|whether|in\s+case)\b)[^.!?\n])*?"
+    rf"\b(?:(?:this|the|our)\s+{_AVAILABILITY_SUBJECT}|registration)\s+(?:is|has)\s+"
+    r"(?:(?:now|currently|already)\s+)?(?:full|sold[\s-]*out|at\s+capacity)"
+    r"|sold[\s-]*out)\**[ \t]*(?=[.!;:\n]|$|but\b|[-\u2013\u2014]\s)",
+    re.IGNORECASE,
+)
+_WAITLIST_INVITATION_RE = re.compile(
+    r"[.!;:\s]+(?:if you would like to |to )?join (?:the |our )?wait[ -]?list"
+    r"(?=[.!,:;\s]*$|[.!,:;]|\s+(?:please|by|here|at|using|via)\b)",
+    re.IGNORECASE,
+)
+_WAITLIST_PATTERN = r"\bwait[\s-]*list(?:ed)?\b"
+
+
+def stated_availability(event: Event) -> str | None:
+    """Return "Waitlist" or "Full" when the title or description plainly says so."""
+
+    match = _FULL_TEXT_RE.search(event.description)
+    if re.search(_WAITLIST_PATTERN, event.title, re.IGNORECASE) or (
+        match and _WAITLIST_INVITATION_RE.match(event.description, match.end())
+    ):
+        return "Waitlist"
+    return "Full" if match or _FULL_TITLE_RE.search(event.title) else None
+
+
 _NEGATED_CLAIM_PREFIX = (
     r"\b(?:no(?:\s+longer)?|not|without|never|cannot|"
     r"(?:isn|aren|wasn|weren|won|can)['\u2019]t)"

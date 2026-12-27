@@ -3284,7 +3284,11 @@ async def test_digest_week_matches_acquisition_horizon(
     )
 
     async def expand_feed(_branch, _category, feed, coverage_end):
-        return replace(feed, expanded_through=coverage_end)
+        return replace(
+            feed,
+            type_shards_queried=len(OFFICIAL_EVENT_TYPES),
+            expanded_through=coverage_end,
+        )
 
     with (
         patch.object(LibraryClient, "async_fetch_feed", return_value=capped),

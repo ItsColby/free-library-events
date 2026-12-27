@@ -55,7 +55,7 @@ from custom_components.free_library_events.coordinator import (
 from custom_components.free_library_events.diagnostics import (
     async_get_config_entry_diagnostics,
 )
-from custom_components.free_library_events.model import BRANCHES, Branch
+from custom_components.free_library_events.model import BRANCHES, Branch, Event
 from custom_components.free_library_events.sensor import _build_status_projection
 from tests.support import (
     PROFILE_INPUT,
@@ -943,6 +943,101 @@ async def test_coordinator_expands_every_current_age_source_before_supplemental_
     assert len(expanded_sources) == MAX_TYPE_EXPANSIONS_PER_REFRESH
     assert set(expanded_sources) == expected_current_sources
     assert len(data.events) == MAX_TYPE_EXPANSIONS_PER_REFRESH
+
+
+async def test_later_events_are_expanded_daily_without_touching_week_coverage(
+    hass: HomeAssistant,
+) -> None:
+    def event(day: date, name: str) -> Event:
+        return make_event(
+            title=name,
+            event_date=day,
+            start_time=time(10, 0),
+            description="",
+            link=f"https://example.test/{name}",
+            image_url="",
+            branch=BRANCHES["CEN"],
+            age_categories=("Adult",),
+        )
+
+    capped = BranchFeed(
+        (event(date(2026, 8, 5), "base"),), 10, 10, date(2026, 8, 5), True
+    )
+    later = replace(
+        capped,
+        events=(
+            event(date(2026, 8, 1), "withdrawn"),
+            make_event(capped.events[0], description="This session is full."),
+            event(date(2026, 9, 1), "later"),
+        ),
+        type_shards_queried=len(OFFICIAL_EVENT_TYPES),
+    )
+    failed = replace(later, type_shard_failures=("Business: request_failed",))
+    coordinator, expand = _capped_expansion_coordinator(
+        hass, (BRANCHES["CEN"],), date(1990, 1, 1)
+    )
+    coordinator._client.async_fetch_feed.return_value = capped
+    titles, calls, statuses = [], [], []
+    for day, result in (
+        (18, later),
+        (18, later),
+        (19, failed),
+        (19, failed),
+        (20, failed),
+    ):
+        expand.side_effect = None
+        expand.return_value = result
+        with patch(
+            "custom_components.free_library_events.coordinator.dt_util.now",
+            return_value=datetime(2026, 7, day, tzinfo=LOCAL_TIME_ZONE),
+        ):
+            data = await coordinator._async_update_data()
+        if titles:
+            assert data.events[0].description == ""
+        titles.append([item.title for item in data.events])
+        calls.append(expand.await_count)
+        statuses.append(data.source_statuses["CEN:Adult"])
+
+    # A second refresh the same day reuses the rows; a failed day keeps them once.
+    assert titles == [["base", "later"]] * 4 + [["base"]]
+    assert calls == [1, 1, 2, 2, 3]
+    assert statuses == [capped] * 5
+
+
+async def test_carried_later_event_keeps_its_age_beside_a_fresh_copy(
+    hass: HomeAssistant,
+) -> None:
+    today = date(2026, 7, 18)
+    fresh = make_event(
+        title="Cancelled: Show",
+        event_date=date(2026, 9, 1),
+        start_time=time(10, 0),
+        description="",
+        link="https://example.test/show",
+        image_url="",
+        branch=BRANCHES["CEN"],
+        age_categories=("School Age",),
+    )
+    carried = make_event(
+        fresh, title="Show", description="Old text.", age_categories=("Baby",)
+    )
+    coordinator, _ = _capped_expansion_coordinator(
+        hass, (BRANCHES["CEN"],), date(2025, 7, 1)
+    )
+    coordinator._later_events = {"CEN:Baby": (today, (carried,))}
+    rows = await coordinator._async_later_events(
+        {
+            "CEN:Baby": BranchFeed((), 10, 10, date(2026, 8, 5), True),
+            "CEN:School Age": BranchFeed((fresh,), 10, 10, date(2026, 9, 1), True),
+        },
+        {},
+        today,
+        limit=0,
+        expansion_slots=asyncio.Semaphore(1),
+        deadline=0,
+    )
+
+    assert rows == [replace(fresh, age_categories=("Baby",))]
 
 
 async def test_coordinator_bounds_a_stalled_type_expansion(
