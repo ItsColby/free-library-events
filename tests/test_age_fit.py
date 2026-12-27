@@ -13,6 +13,35 @@ _PROGRAM_DATE = date(2026, 7, 20)
 _ALTERNATIVE_RANGE_DATE = date(2026, 12, 1)
 
 _AGE_FIT_CASES = (
+    # A stated minimum rules younger children out of a matching category, and a rule
+    # about bringing an adult is not an upper age limit.
+    *(
+        (
+            make_event(
+                title="Library Program",
+                description=description,
+                event_date=date(2026, 7, 24),
+                age_categories=("School Age",),
+            ),
+            date(2026 - age, 1, 15),
+            expected,
+        )
+        for description, age, expected in (
+            ("For ages 8 and up.", 6, "exclude"),
+            ("For ages 8 and up.", 8, "best"),
+            ("Ages 7+", 6, "exclude"),
+            ("Ages 8 & up", 6, "exclude"),
+            ("Recommended for kids 10 years and older.", 9, "exclude"),
+            ("For ages 6 and up. Teens 13+ may help.", 7, "best"),
+            ("Designed for ages 8+, but all are welcome.", 6, "best"),
+            ("Children 8 and older may attend unattended.", 6, "best"),
+            ("Children under 7 must be accompanied by an adult.", 9, "best"),
+            ("Children under 9 may not be left unattended.", 10, "best"),
+            ("Children 8 and under will need an adult with them.", 10, "best"),
+            ("For children 8 and under.", 10, "exclude"),
+            ("For ages 5 and under. Must be accompanied by an adult.", 8, "exclude"),
+        )
+    ),
     # A publisher category takes precedence over title inference.
     (
         make_event(

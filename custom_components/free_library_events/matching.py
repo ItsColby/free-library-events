@@ -58,6 +58,20 @@ _MINIMUM_AGE_LEAD_RE = re.compile(
 _SUPERVISED_TRAIL_RE = re.compile(
     r"\W*(?:old\s+)?(?:unattended|alone|without|unaccompanied)\b", re.IGNORECASE
 )
+_ADULT_REQUIRED_TRAIL_RE = re.compile(
+    r"[^\w.!?\n]*(?:old\s+)?(?:must|should|(?:will\s+)?needs?|requires?|(?:can|may)\s*not)\b"
+    r"[^.!?\n]{0,40}"
+    r"\b(?:adult|caregiver|parent|guardian|accompanied|unaccompanied|unattended|alone)\b",
+    re.IGNORECASE,
+)
+_AGE_AND_UP_RE = re.compile(
+    r"\b(?:age[sd]?|children|kids|teens)\s+(?P<value>\d{1,3})\s*"
+    r"(?P<unit>months?|mos?|years?|yrs?)?\s*(?:old\s*)?"
+    r"(?:\+|(?:(?:and|or)\s+|&\s*)(?:up|older|over|above)\b)"
+    r"(?![^\w.!?\n]*(?:can|may)\b[^.!?\n]{0,40}\b(?:unattended|alone|without|unaccompanied)\b)"
+    r"(?![^.!?\n]*\bbut\s+all\s+(?:ages\s+)?are\s+welcome\b)",
+    re.IGNORECASE,
+)
 
 
 def _months_per_unit(unit: str | None) -> int:
@@ -121,6 +135,8 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
     for match in AGE_AND_UNDER_RE.finditer(text):
         if not (match.group("context") or match.group("unit")):
             continue
+        if _ADULT_REQUIRED_TRAIL_RE.match(text, match.end()):
+            continue
         upper_value = int(match.group("value"))
         months_per_unit = _months_per_unit(match.group("unit"))
         upper = (upper_value + 1) * months_per_unit
@@ -135,6 +151,8 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
     for match in UNDER_AGE_RE.finditer(text):
         upper_unit = match.group("unit")
         if not (upper_unit or match.group("context") or match.group("age_prefix")):
+            continue
+        if _ADULT_REQUIRED_TRAIL_RE.match(text, match.end()):
             continue
         upper_value = int(match.group("value"))
         months_per_unit = _months_per_unit(upper_unit)
@@ -154,7 +172,13 @@ def _explicit_age_fit(text: str, child_months: float) -> FitRank | None:  # noqa
                 return "broad"
             return "best"
         return "exclude"
-    return None
+
+    minimums = [
+        int(match.group("value")) * _months_per_unit(match.group("unit"))
+        for match in _AGE_AND_UP_RE.finditer(text)
+    ]
+    # An open-ended minimum rules younger children out but does not show a fit.
+    return "exclude" if minimums and child_months < min(minimums) else None
 
 
 _BABY_TERM = r"(?:bab(?:y|ies)|infants?)"

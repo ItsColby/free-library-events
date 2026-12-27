@@ -73,6 +73,8 @@ Matching is deterministic and evaluates age **on the event date**. It first cons
 
 Explicit numeric ranges joined directly by `or`, such as “ages 3 to 5 or ages 6 to 8,” can describe alternative eligible ages. Each range needs its own age context or units. Intervening roles, session qualifiers, or paragraph breaks prevent the ranges from combining.
 
+An open-ended minimum, such as “ages 5 and up,” excludes younger children but is not by itself a match for older ones. A rule that children below an age need an adult with them is not an upper age limit.
+
 [`AGE_CATEGORY_WINDOWS`](../custom_components/free_library_events/model.py) gives publisher categories local month ranges with inclusive starts and exclusive ends. [Match mode](usage.md#adjust-your-profile-and-matching) applies to results through `FILTER_MODE_FITS` independently of acquisition.
 
 ## Projections have different clocks and guarantees
