@@ -123,7 +123,7 @@ class DigestTests(unittest.TestCase):
             ["20260727T030000Z/20260727T043000Z"],
         )
 
-    def test_calendar_labels_only_events_stated_to_be_full(self) -> None:
+    def test_calendar_and_email_label_only_events_stated_to_be_full(self) -> None:
         for title, description, label in (
             (
                 "Computer Skills",
@@ -178,6 +178,12 @@ class DigestTests(unittest.TestCase):
                     },
                 )[0]
                 self.assertEqual(item.summary, label + title)
+                email_tags = [
+                    text
+                    for _kind, text in email_render.event_chip_specs(event)
+                    if text in ("Full", "Waitlist")
+                ]
+                self.assertEqual(email_tags, [label.split()[1]] if label else [])
 
     def test_calendar_and_digest_link_keep_elapsed_duration_at_dst(self) -> None:
         config = {

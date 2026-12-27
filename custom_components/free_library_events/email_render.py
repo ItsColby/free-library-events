@@ -25,6 +25,7 @@ from .model import (
     format_calendar_timestamp,
     format_event_time,
     has_positive_claim,
+    stated_availability,
 )
 
 MIDDLE_DOT = "\N{MIDDLE DOT}"
@@ -470,6 +471,8 @@ def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
         topic_chips = [chip for chip in topic_chips if chip != ("topic", "Crafts")]
 
     # Append action chips in display order because the final list is capped.
+    if availability := stated_availability(event):
+        action_chips.append(("action", availability))
     registration_required = re.search(
         r"\b(?:advance\s+)?registration\s+(?:is\s+)?required\b",
         searchable,
