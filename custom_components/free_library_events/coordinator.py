@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
@@ -45,6 +45,7 @@ from .model import (
     age_categories_for_window,
     age_in_months,
     digest_week_bounds,
+    event_identity,
     merge_events,
     source_age_categories_for_window,
 )
@@ -266,10 +267,13 @@ def source_expansion_details(
 
 
 def type_expansion_source_keys(
-    statuses: dict[str, BranchFeed],
+    statuses: Mapping[str, BranchFeed],
     birth_date: date,
     week_start: date,
     coverage_end: date,
+    *,
+    limit: int = MAX_TYPE_EXPANSIONS_PER_REFRESH,
+    exclude: Container[str] = (),
 ) -> tuple[str, ...]:
     """Select capped sources while covering current ages before nearby windows."""
 
@@ -295,13 +299,14 @@ def type_expansion_source_keys(
             (
                 key
                 for key, feed in statuses.items()
-                if feed.type_shards_queried == 0
+                if key not in exclude
+                and feed.type_shards_queried == 0
                 and feed.parsed_count == feed.source_count
                 and feed.ordered
                 and not feed.covers_through(coverage_end)
             ),
             key=expansion_priority,
-        )[:MAX_TYPE_EXPANSIONS_PER_REFRESH]
+        )[:limit]
     )
 
 
@@ -494,6 +499,8 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         self._attempt_listeners: set[Callable[[], None]] = set()
         self._refresh_completion: asyncio.Future[None] | None = None
         self._explicit_refresh = False
+        self._later_events: dict[str, tuple[date, tuple[Event, ...]]] = {}
+        self._later_attempts: dict[str, date] = {}
         self.image_preparation: ImagePreparation | None = None
         self._calendar_projection: (
             tuple[
@@ -733,7 +740,16 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                 type_shard_failures=(category,),
             )
 
+        later_events = await self._async_later_events(
+            statuses,
+            requests,
+            today,
+            limit=MAX_TYPE_EXPANSIONS_PER_REFRESH - len(expansion_keys),
+            expansion_slots=expansion_slots,
+            deadline=expansion_deadline,
+        )
         events = [event for feed in statuses.values() for event in feed.events]
+        events.extend(later_events)
         merged_events = merge_events(events)
         merged_events.sort(
             key=lambda event: (event.starts_at, event.branch.name, event.title)
@@ -761,6 +777,92 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             source_errors=errors,
             fetched_at=completed_at,
         )
+
+    async def _async_later_events(
+        self,
+        statuses: Mapping[str, BranchFeed],
+        requests: Mapping[str, tuple[Branch, str]],
+        today: date,
+        *,
+        limit: int,
+        expansion_slots: asyncio.Semaphore,
+        deadline: float,
+    ) -> list[Event]:
+        """Return events past the cap of feeds that already cover the digest week.
+
+        Each source is expanded once a day to keep the publisher's load low, and
+        its rows stay for one more day while a replacement is pending. They never
+        enter the source statuses, so a failure here cannot mark the week
+        incomplete or stop a digest.
+        """
+
+        horizon_end = today + SOURCE_AGE_HORIZON
+        self._later_events = {
+            key: (fetched_on, events)
+            for key, (fetched_on, events) in self._later_events.items()
+            if today - fetched_on <= timedelta(days=1)
+        }
+        keys = type_expansion_source_keys(
+            statuses,
+            self.birth_date,
+            today,
+            horizon_end,
+            limit=limit,
+            exclude={key for key, day in self._later_attempts.items() if day == today},
+        )
+        self._later_attempts.update(dict.fromkeys(keys, today))
+        results = await asyncio.gather(
+            *(
+                async_expand_source(
+                    self._client,
+                    *requests[key],
+                    statuses[key],
+                    horizon_end,
+                    expansion_slots=expansion_slots,
+                    deadline=deadline,
+                )
+                for key in keys
+            ),
+            return_exceptions=True,
+        )
+        refreshed: set[str] = set()
+        for key, result in zip(keys, results, strict=True):
+            if isinstance(result, asyncio.CancelledError):
+                raise result
+            if isinstance(result, BranchFeed) and not result.type_shard_failures:
+                self._later_events[key] = (today, result.events)
+                refreshed.add(key)
+                continue
+            _LOGGER.debug("Unable to look past the cap of %s", source_label(key))
+
+        fresh = {
+            event_identity(event): event
+            for feed in statuses.values()
+            for event in feed.events
+        }
+        fresh.update(
+            (event_identity(event), event)
+            for key in refreshed
+            for event in self._later_events[key][1]
+        )
+        # A row this refresh fetched replaces a carried copy's details, but only the
+        # copy says that the event is also listed for its age. A base feed is
+        # complete before its last date, so a row missing there was withdrawn.
+        return [
+            replace(
+                fresh.get(event_identity(event), event),
+                age_categories=event.age_categories,
+            )
+            if key not in refreshed
+            else event
+            for key, (_, events) in self._later_events.items()
+            if (feed := statuses.get(key)) is not None
+            and feed.type_shards_queried == 0
+            and feed.last_event_date is not None
+            and not feed.covers_through(horizon_end)
+            for event in events
+            if event.event_date >= feed.last_event_date
+        ]
 
     @callback
     def _async_refresh_finished(self) -> None:

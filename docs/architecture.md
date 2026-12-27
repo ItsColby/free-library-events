@@ -35,6 +35,8 @@ Base feeds are fetched concurrently through [`LibraryClient`](../custom_componen
 
 The [coordinator](../custom_components/free_library_events/coordinator.py) expands unresolved capped sources through RSS feeds for `OFFICIAL_EVENT_TYPES`, prioritizing the digest week's relevant ages, then nearby age windows. Each source's timeout starts when it acquires a slot. A source or phase timeout reports `expansion_timeout` and discards that source's fetched shards.
 
+After digest recovery, the coordinator uses remaining expansion slots for capped feeds that lack coverage through the 90-day planning horizon. That horizon selects feeds, not a cutoff for returned events. Each loaded coordinator attempts this at most once per source per local day. A source can go unqueried if earlier sources use all the slots. The coordinator keeps those rows apart from the source statuses: they add events but no coverage evidence, and a failure there cannot mark a week incomplete. Only rows on or after the base feed's last date are used, because the base feed is newer before it.
+
 Without proof from expansion, a `BranchFeed` can prove coverage only if every published row parsed. Below the cap defined by [`BranchFeed.covers_through`](../custom_components/free_library_events/api.py), that is sufficient. A capped feed must also be date-ordered and end **strictly later** than the requested date.
 
 Expansion proves coverage only if all official type requests succeed, every type feed parses completely in date order, and the union of type feeds recovers every base-feed occurrence. If each type feed proves the requested horizon, so does the expansion. Otherwise it proves coverage through the day before the earliest last event date among capped type feeds. This can cover the [status week](usage.md#check-coverage-and-recover) while leaving the following week incomplete. The proof assumes the publisher returns the earliest events first and assigns each event an official type.
@@ -83,7 +85,7 @@ The Home Assistant calendar, WebCal, and the digest's Google Calendar links shar
 
 ## Recovery retains evidence without concealing failure
 
-A refresh with at least one successful base feed replaces the cache with rows from that refresh's successful sources and expansions. Failed sources contribute errors instead of older rows. If every base source fails, the coordinator fails the update and retains its previous snapshot, if any. The cache is memory-only. See [coverage and recovery](usage.md#check-coverage-and-recover) for how each consumer handles failure.
+A refresh with at least one successful base feed rebuilds the snapshot from successful sources and expansions. Extra calendar rows may come from a successful expansion earlier today or yesterday. Failed base sources contribute errors instead of older rows. If every base source fails, the coordinator fails the update and retains its previous snapshot, if any. The cache is memory-only. See [coverage and recovery](usage.md#check-coverage-and-recover) for how each consumer handles failure.
 
 The first failure in a complete-failure streak can receive a five-minute expedited retry only when all failures are retryable transport/HTTP failures and setup has finished. Policy, TLS, parsing, and unsafe-source failures do not qualify. Later failures in the same streak use Core's normal scheduling; any successful base-source refresh resets the streak. Setup retry scheduling belongs to Home Assistant Core.
 

@@ -40,9 +40,9 @@ Even Broad excludes an explicitly incompatible age range. For children under thr
 
 The integration creates **Calendar**, **Status**, and **Refresh events** entities. Typical entity IDs are `calendar.free_library_events_calendar`, `sensor.free_library_events_status`, and `button.free_library_events_refresh_events`; use the IDs shown in your own entity registry if they differ.
 
-The read-only Home Assistant calendar shows cached matches, including separate occurrences of a series and events beyond the digest week. Browsing a wider date range does not fetch more events.
+The read-only Home Assistant calendar shows cached matches, including separate occurrences of a series and events beyond the digest week. Each refresh checks the base feeds. Spare requests look beyond their limits at most once per source per local day while the integration stays loaded. Later listings can be missing or out of date, especially if many feeds reach their limits or a request fails. Browsing a wider date range does not fetch more events.
 
-Event times use Philadelphia's `America/New_York` time zone, and fallback ends are marked as placeholders. Descriptions retain the publisher's age listing and official link. They identify the hosting branch for explicitly named off-site or weather-dependent venues. For weather-dependent venues, the calendar marks the location as conditional and keeps the publisher’s wording.
+Event times use Philadelphia's `America/New_York` time zone, and fallback ends are marked as placeholders. A title starts with `Full:` or `Waitlist:` when the listing's description says the event is full and its own title does not. No label does not mean places are left. Descriptions retain the publisher's age listing and official link. They identify the hosting branch for explicitly named off-site or weather-dependent venues. For weather-dependent venues, the calendar marks the location as conditional and keeps the publisher’s wording.
 
 Save the prefilled form from a digest's Google Calendar link to make a one-time copy. If the [creation link is missing](architecture.md#a-digest-is-a-response-with-optional-temporary-files), open the official listing. [Subscribe](#subscribe-from-another-calendar-app) to receive later changes.
 

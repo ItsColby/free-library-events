@@ -123,6 +123,50 @@ class DigestTests(unittest.TestCase):
             ["20260727T030000Z/20260727T043000Z"],
         )
 
+    def test_calendar_labels_only_events_stated_to_be_full(self) -> None:
+        for title, description, label in (
+            ("Computer Skills", "Training. This session is full. Call us.", "Full: "),
+            (
+                "Genealogy Club",
+                "Note: registration is FULL. To join the WAITLIST, fill out this form.",
+                "Waitlist: ",
+            ),
+            ("Quilting", "Practice sewing. SOLD OUT! Email us.", "Full: "),
+            ("*SOLD OUT* Quilting", "SOLD OUT! Email us.", ""),
+            ("Concert", "This program is full of music and fun.", ""),
+            ("Storytime", "If registration is full, join the waitlist.", ""),
+            ("Storytime", "Join our waitlist for future classes.", ""),
+            ("Storytime", "This session is full?", ""),
+            ("Storytime", "This session is full. The waitlist is closed.", "Full: "),
+            (
+                "Storytime",
+                "This session is full. Join our waitlist for future classes.",
+                "Full: ",
+            ),
+            ("Storytime", "The class is not full. Drop in.", ""),
+            ("Storytime", "The 10 a.m. session is full. Come at 11.", ""),
+        ):
+            with self.subTest(title=title, description=description):
+                event = make_event(
+                    title=title,
+                    event_date=date(2026, 7, 26),
+                    start_time=time(10),
+                    description=description,
+                    link="",
+                    image_url="",
+                    branch=model.BRANCHES["CEN"],
+                    age_categories=("Baby",),
+                )
+                item = calendar_data.build_calendar_items(
+                    [event],
+                    {
+                        CONF_BIRTH_DATE: "2025-01-15",
+                        CONF_FILTER_MODE: "Broad",
+                        CONF_CALENDAR_DURATION: 60,
+                    },
+                )[0]
+                self.assertEqual(item.summary, label + title)
+
     def test_calendar_and_digest_link_keep_elapsed_duration_at_dst(self) -> None:
         config = {
             CONF_BIRTH_DATE: "2025-01-15",
