@@ -3284,7 +3284,11 @@ async def test_digest_week_matches_acquisition_horizon(
     )
 
     async def expand_feed(_branch, _category, feed, coverage_end):
-        return replace(feed, expanded_through=coverage_end)
+        return replace(
+            feed,
+            type_shards_queried=len(OFFICIAL_EVENT_TYPES),
+            expanded_through=coverage_end,
+        )
 
     with (
         patch.object(LibraryClient, "async_fetch_feed", return_value=capped),
@@ -3300,11 +3304,7 @@ async def test_digest_week_matches_acquisition_horizon(
         await hass.async_block_till_done()
         response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
 
-    # The digest week comes first; leftover capacity looks for later events.
-    assert {call.args[3] for call in expand.await_args_list} == {
-        sunday,
-        reference + timedelta(days=90),
-    }
+    assert {call.args[3] for call in expand.await_args_list} == {sunday}
     assert response["metadata"]["week_start"] == monday.isoformat()
     assert response["metadata"]["week_end"] == sunday.isoformat()
     assert response["metadata"]["source_warnings"] == []
