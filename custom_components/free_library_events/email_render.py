@@ -836,13 +836,13 @@ def render_html(  # noqa: C901
             f"This digest has no matching events for {child_name}, "
             f"age {format_age(birth_date, week_start)}, for the dates above."
         )
-        body = (
-            '<div style="padding:20px;background:#ffffff;border:1px solid #e3e7ee;'
-            'border-radius:14px;color:#3c4043">The fetched data and current matching '
-            "rules produced no entries. Check the official branch calendars below "
-            "for events to consider.</div>"
-        )
+        body = ""
 
+    body_row = (
+        f'<tr><td class="email-content" style="padding:22px 0">{body}</td></tr>'
+        if body
+        else ""
+    )
     branch_links = _branch_calendar_links_html(branches)
     travel_note = (
         '<p style="margin:8px 0 0">Estimates from home exclude live traffic. '
@@ -949,7 +949,7 @@ html,body {{color-scheme:only light}}
         <h1 class="email-title" style="margin:8px 0 8px;font-size:30px;line-height:120%"><span aria-hidden="true">&#128218;</span> Library fun for {html.escape(child_name)}</h1>
         <p style="margin:0;font-size:16px;line-height:150%">{html.escape(intro)}</p>
       </td></tr>
-      <tr><td class="email-content" style="padding:22px 0">{body}</td></tr>
+      {body_row}
       <tr><td class="email-footer" style="padding:18px 20px;background:#ffffff;border-radius:12px;color:#5f6368;font-size:13px;line-height:155%">
         {source_note}
         <strong style="color:#3c4043">Official branch calendars:</strong> {branch_links}
