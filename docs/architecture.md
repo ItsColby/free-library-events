@@ -113,7 +113,7 @@ The options flow generates a token with `token_urlsafe(32)` when enabling a subs
 
 The serializer uses deterministic RFC 5545 content, escaped text, CRLF line endings, and UTF-8-safe line folding. Calendar UIDs append `@free-library-events.home-assistant` to the shared occurrence identity. Entries are transparent, published events. The feed omits attendance and upstream revision sequences.
 
-[Diagnostics](usage.md#check-coverage-and-recover) use allow-listed error categories. Invalid stored configuration produces `config: null` and the fixed `invalid_config` category without exposing the rejected values. Home coordinates and calculated branch distances stay out of logs, persistence, and action metadata.
+[Diagnostics](../custom_components/free_library_events/diagnostics.py) use allow-listed error categories. Invalid stored configuration produces `config: null` and the fixed `invalid_config` category without exposing the rejected values. Home coordinates and calculated branch distances stay out of logs, persistence, and action metadata.
 
 ## Persistent identity and change boundaries
 

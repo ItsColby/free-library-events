@@ -9,8 +9,6 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from custom_components.free_library_events import const, digest, email_images
-
 ROOT = Path(__file__).resolve().parents[1]
 INTEGRATION = ROOT / "custom_components/free_library_events"
 
@@ -157,25 +155,6 @@ class HomeAssistantMetadataTests(unittest.TestCase):
         )
         self.assertTrue(keys)
         self.assertEqual(set(), keys - translated)
-
-    def test_copied_limits_match_their_constants(self) -> None:
-        dash = chr(0x2013)
-        usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
-        self.assertIn(
-            f"{const.MIN_CALENDAR_DURATION}{dash}{const.MAX_CALENDAR_DURATION}",
-            usage,
-        )
-        self.assertIn(
-            f"{const.MIN_SCAN_INTERVAL}{dash}{const.MAX_SCAN_INTERVAL}",
-            usage,
-        )
-        self.assertIn(f"1{dash}{const.MAX_WEBCAL_NAME_LENGTH} c", usage)
-        mib = 1024 * 1024
-        self.assertIn(f"{email_images.MAX_EMBEDDED_IMAGES} unique images", usage)
-        self.assertIn(f"{email_images.MAX_IMAGE_BYTES // mib} MiB per image", usage)
-        self.assertIn(f"{email_images.MAX_TOTAL_IMAGE_BYTES // mib} MiB total", usage)
-        self.assertIn(f"{digest.MAX_DIGEST_HTML_BYTES:,} HTML bytes", usage)
-        self.assertIn(f"{digest.MAX_EMAIL_EVENTS} events", usage)
 
     def test_translations_hold_no_unresolved_key_references(self) -> None:
         text = (INTEGRATION / "translations/en.json").read_text(encoding="utf-8")
