@@ -1109,13 +1109,19 @@ _DESCRIPTION_VENUE_RES = (
 _ROOM_RES = (
     re.compile(
         r"\b(?:[Tt]he|[Oo]ur)[ \t]+"
-        r"(?P<room>[A-Z][A-Za-z0-9&' -]{1,60}[ \t]+"
-        r"(?:Room|Auditorium|Department|Center|Studio|Gallery|Courtyard|Pavilion))\b"
+        r"(?P<room>[A-Z][A-Za-z0-9&' -]{1,60}?[ \t]+"
+        r"(?:Room|Auditorium|Courtyard|Pavilion))\b"
+    ),
+    # These words also name organizations, so the text must place the event there.
+    re.compile(
+        r"(?<!egister )(?<!egistration )(?<!ign up )\b(?:[Ii]n|[Aa]t|[Ii]nside|(?:[Ss]top|[Dd]rop)[ \t]+by)"
+        r"[ \t]+(?:the|our)[ \t]+"
+        r"(?P<room>[A-Z][A-Za-z0-9&' -]{1,60}?[ \t]+"
+        r"(?:Department|Center|Studio|Gallery))\b"
     ),
     re.compile(r"\b(?P<room>Room[ \t]+(?:[A-Z]|\d{1,4}[A-Za-z]?))\b"),
     re.compile(
-        r"\b(?P<room>(?:first|second|third|fourth|fifth|lower|ground)[ -]floor"
-        r"(?:[ A-Za-z0-9&'-]{0,40})?)\b",
+        r"\b(?P<room>(?:first|second|third|fourth|fifth|lower|ground)[ -]floor)\b",
         re.IGNORECASE,
     ),
 )

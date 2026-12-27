@@ -954,6 +954,16 @@ class DigestTests(unittest.TestCase):
             model.explicit_room("Meet on the ground floor in Room 22."),
             "Room 22",
         )
+        for text, expected in (
+            ("Meet in the Art Department.", "Art Department"),
+            ("Presented by staff of the Clay Studio.", ""),
+            ("Sponsored by the Philadelphia Department of Public Health.", ""),
+            ("Register in the Children's Department.", ""),
+            ("Sign up at the Children's Department.", ""),
+            ("Drop in on the first floor between 10 and noon.", "first floor"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(model.explicit_room(text), expected)
         self.assertEqual(model.explicit_room("Meet in the meeting room."), "")
         self.assertEqual(
             model.explicit_room("8/3: Meeting Room\n8/10: Family craft night"),
