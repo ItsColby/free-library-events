@@ -19,7 +19,7 @@ from .email_render import (
     related_link_lines,
 )
 from .matching import event_matches
-from .model import Event, event_calendar_span, event_identity, unstated_availability
+from .model import Event, event_calendar_span, event_identity, stated_availability
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +35,9 @@ class LibraryCalendarItem:
     url: str
 
 
+_AVAILABILITY_MARKS = {"Full": "🚫", "Waitlist": "⏳"}
+
+
 def build_calendar_items(
     events: Iterable[Event], config: Mapping[str, object]
 ) -> tuple[LibraryCalendarItem, ...]:
@@ -48,7 +51,7 @@ def build_calendar_items(
         if not event_matches(event, birth_date, filter_mode):
             continue
         start, end = event_calendar_span(event, duration)
-        availability = unstated_availability(event)
+        availability = stated_availability(event)
         details_url = event_details_url(event)
         description_parts = [event.description]
         categories = event_age_categories(event)
@@ -70,7 +73,7 @@ def build_calendar_items(
             LibraryCalendarItem(
                 start=start,
                 end=end,
-                summary=f"{availability}: {event.title}"
+                summary=f"{_AVAILABILITY_MARKS[availability]} {availability} | {event.title}"
                 if availability
                 else event.title,
                 description="\n\n".join(description_parts),

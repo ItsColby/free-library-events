@@ -3300,7 +3300,11 @@ async def test_digest_week_matches_acquisition_horizon(
         await hass.async_block_till_done()
         response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
 
-    assert {call.args[3] for call in expand.await_args_list} == {sunday}
+    # The digest week comes first; leftover capacity looks for later events.
+    assert {call.args[3] for call in expand.await_args_list} == {
+        sunday,
+        reference + timedelta(days=90),
+    }
     assert response["metadata"]["week_start"] == monday.isoformat()
     assert response["metadata"]["week_end"] == sunday.isoformat()
     assert response["metadata"]["source_warnings"] == []

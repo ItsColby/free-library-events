@@ -1396,8 +1396,10 @@ def event_is_active(event: Event) -> bool:
 
 _AVAILABILITY_SUBJECT = r"(?:session|class|event|program|workshop|registration)"
 _FULL_TITLE_RE = re.compile(
-    rf"\bsold[\s-]*out\b|\b{_AVAILABILITY_SUBJECT}\s+(?:is\s+)?full\b"
-    r"|[*(\[]\s*full\s*[*)\]]|^full\s*[:-]|[:-]\s*full$",
+    rf"\bsold[\s-]*out\b|\b{_AVAILABILITY_SUBJECT}\s+(?:is\s+)?full"
+    r"(?=\s*(?:$|[:;,.!*)\]])|\s+[-\u2013\u2014]\s)"
+    r"|[*(\[]\s*full\s*[*)\]]|^full(?:\s*:|\s+[-\u2013\u2014]\s)"
+    r"|(?::|\s[-\u2013\u2014])\s*full$",
     re.IGNORECASE,
 )
 # "Full of music" and "full for March" say nothing about this occurrence.
@@ -1418,19 +1420,15 @@ _WAITLIST_INVITATION_RE = re.compile(
 _WAITLIST_PATTERN = r"\bwait[\s-]*list(?:ed)?\b"
 
 
-def unstated_availability(event: Event) -> str | None:
-    """Return "Waitlist" or "Full" when the description says so but the title does not."""
+def stated_availability(event: Event) -> str | None:
+    """Return "Waitlist" or "Full" when the title or description plainly says so."""
 
-    if _FULL_TITLE_RE.search(event.title) or re.search(
-        _WAITLIST_PATTERN, event.title, re.IGNORECASE
-    ):
-        return None
     match = _FULL_TEXT_RE.search(event.description)
-    if match is None:
-        return None
-    if _WAITLIST_INVITATION_RE.match(event.description, match.end()):
+    if re.search(_WAITLIST_PATTERN, event.title, re.IGNORECASE) or (
+        match and _WAITLIST_INVITATION_RE.match(event.description, match.end())
+    ):
         return "Waitlist"
-    return "Full"
+    return "Full" if match or _FULL_TITLE_RE.search(event.title) else None
 
 
 _NEGATED_CLAIM_PREFIX = (

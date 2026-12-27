@@ -125,23 +125,35 @@ class DigestTests(unittest.TestCase):
 
     def test_calendar_labels_only_events_stated_to_be_full(self) -> None:
         for title, description, label in (
-            ("Computer Skills", "Training. This session is full. Call us.", "Full: "),
+            (
+                "Computer Skills",
+                "Training. This session is full. Call us.",
+                "🚫 Full | ",
+            ),
             (
                 "Genealogy Club",
                 "Note: registration is FULL. To join the WAITLIST, fill out this form.",
-                "Waitlist: ",
+                "⏳ Waitlist | ",
             ),
-            ("Quilting", "Practice sewing. SOLD OUT! Email us.", "Full: "),
-            ("*SOLD OUT* Quilting", "SOLD OUT! Email us.", ""),
+            ("Quilting", "Practice sewing. SOLD OUT! Email us.", "🚫 Full | "),
+            ("*SOLD OUT* Quilting", "Email us.", "🚫 Full | "),
+            ("Quilting - Full", "Practice sewing.", "🚫 Full | "),
+            ("Quilting (Waitlist)", "Practice sewing.", "⏳ Waitlist | "),
+            ("An Event Full of Fun", "Songs.", ""),
+            ("Full-Day Camp", "Songs.", ""),
             ("Concert", "This program is full of music and fun.", ""),
             ("Storytime", "If registration is full, join the waitlist.", ""),
             ("Storytime", "Join our waitlist for future classes.", ""),
             ("Storytime", "This session is full?", ""),
-            ("Storytime", "This session is full. The waitlist is closed.", "Full: "),
+            (
+                "Storytime",
+                "This session is full. The waitlist is closed.",
+                "🚫 Full | ",
+            ),
             (
                 "Storytime",
                 "This session is full. Join our waitlist for future classes.",
-                "Full: ",
+                "🚫 Full | ",
             ),
             ("Storytime", "The class is not full. Drop in.", ""),
             ("Storytime", "The 10 a.m. session is full. Come at 11.", ""),
