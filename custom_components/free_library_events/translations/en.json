@@ -51,7 +51,7 @@
           "branches": "Library branches",
           "walking": "Branches by walking time",
           "routes": "Route distances",
-          "behavior": "Matching and timing",
+          "behavior": "Matching, timing and email",
           "webcal": "Calendar subscription",
           "regenerate_webcal": "Regenerate calendar subscription URL"
         }
@@ -72,7 +72,7 @@
       },
       "routes": {
         "title": "Route distances",
-        "description": "Enter a [free HeiGIT key]({account_url}) to preview walking and driving estimates. Save the checklist to keep the key. Leave the field blank to keep an existing key.\n\nEach checklist and each enabled digest with branch events sends your home and all branch coordinates to openrouteservice. Digest recipients can see distances and times from home.",
+        "description": "Enter a [free HeiGIT key]({account_url}) to preview walking and driving estimates. Save the checklist to keep the key. Leave the field blank to keep an existing key.\n\nEach checklist and each enabled digest with branch events sends your home and all branch coordinates to openrouteservice. Digest recipients can see travel times from home.",
         "data": {
           "api_key": "Openrouteservice API key",
           "digest_routes": "Include travel estimates in the weekly digest",
@@ -80,17 +80,23 @@
         }
       },
       "behavior": {
-        "title": "Matching and timing",
-        "description": "Set how broadly events match the person’s age, how calendar entries handle missing end times, and when Home Assistant fetches library feeds. Matching uses feed content and local rules; check event eligibility with the library.",
+        "title": "Matching, timing and email",
+        "description": "Set how broadly events match the person’s age, how calendar entries handle missing end times, when Home Assistant fetches library feeds, and what the weekly email treats as walkable or a favorite. Matching uses feed content and local rules; check event eligibility with the library.",
         "data": {
           "filter_mode": "Age-match mode",
+          "age_leeway_months": "Age leeway (months)",
           "calendar_duration_minutes": "Fallback event duration (minutes)",
-          "scan_interval_seconds": "Automatic refresh interval (seconds)"
+          "scan_interval_seconds": "Automatic refresh interval (seconds)",
+          "longest_walk_minutes": "Longest walk (minutes)",
+          "extra_favorites": "Extra favorites"
         },
         "data_description": {
-          "filter_mode": "Strict accepts the strongest matches from age ranges, library categories, or event wording. Recommended also accepts inclusive wording and possible matches. Broad additionally accepts early-childhood events with a years-only upper limit, such as “ages 6 and under.” These rules help select events; they do not establish eligibility.",
+          "filter_mode": "Strict accepts the strongest matches from age ranges, library categories, or event wording. Recommended also accepts inclusive wording, possible matches, and early-childhood events with a years-only upper limit, such as “ages 6 and under.” These rules help select events; they do not establish eligibility.",
+          "age_leeway_months": "Keep events whose stated age range misses the person’s age by up to this many months. Default: 6. Use 0 to follow stated ages exactly.",
           "calendar_duration_minutes": "When an event has no parsed end time, calendar entries and Google Calendar links use this duration. Default: 60 minutes. This supplies an end time for the calendar; it does not establish the event’s actual duration.",
-          "scan_interval_seconds": "Home Assistant fetches feeds every 21600 seconds (6 hours) by default. Refresh events and the digest action can request a fetch sooner. Subscription requests use cached events, and the subscribing app decides when to check again."
+          "scan_interval_seconds": "Home Assistant fetches feeds every 21600 seconds (6 hours) by default. Refresh events and the digest action can request a fetch sooner. Subscription requests use cached events, and the subscribing app decides when to check again.",
+          "longest_walk_minutes": "The weekly email shows the walk to branches this close and the drive to others. It needs the travel estimates under Route distances. Default: 30.",
+          "extra_favorites": "Names of programs or branches to mark as favorites in the weekly email. A program found twice in the past year on the calendar given to the digest action becomes a favorite without being listed."
         }
       },
       "webcal": {
@@ -119,9 +125,12 @@
       "routes_unavailable": "No routes returned. Check your key and quota or try again later. You can still select Library branches without distances.",
       "branch_required": "Choose at least one library branch.",
       "invalid_branches": "Choose branches from the supplied list.",
-      "invalid_filter_mode": "Choose Strict, Recommended, or Broad.",
+      "invalid_filter_mode": "Choose Strict or Recommended.",
       "invalid_calendar_duration": "Enter a whole number from {min_calendar_duration} to {max_calendar_duration} minutes.",
       "invalid_scan_interval": "Enter a whole number from {min_scan_interval} to {max_scan_interval} seconds.",
+      "invalid_age_leeway": "Enter a whole number from 0 to {max_age_leeway} months.",
+      "invalid_longest_walk": "Enter a whole number from 0 to {max_longest_walk} minutes.",
+      "invalid_extra_favorites": "Enter up to {max_extra_favorites} program or branch names without control characters.",
       "invalid_webcal_name": "Enter a calendar name of 1–{max_webcal_name} characters without control characters.",
       "webcal_url_unavailable": "No Home Assistant address is available for the subscription URL. Set an internal or external Home Assistant URL, then reopen these settings.",
       "invalid_config": "Review the values in this form and try saving again."
@@ -142,6 +151,22 @@
         "embed_images": {
           "name": "Embed event images",
           "description": "Download event images for inline email use and add images and attachments to the response (default: off). Modern SMTP attachments require Local Media; without it, the attachments list is empty. Pass the matching response fields to your notification action. Cleanup is scheduled after one hour, so send promptly. Some images may remain remote or be omitted; display depends on the email client."
+        },
+        "calendar": {
+          "name": "Household calendar",
+          "description": "Calendar used to mark days off, events already on it, conflicts and past visits. The digest contains the names of conflicting entries."
+        },
+        "weather": {
+          "name": "Weather",
+          "description": "Weather entity whose daily forecast appears beside each day."
+        },
+        "days_off": {
+          "name": "Days off",
+          "description": "List of rules that find weekdays off on the household calendar. Each has a match (a regular expression tested on the entry title) and a label or a person, and can set all_day to true to ignore timed entries."
+        },
+        "programs": {
+          "name": "Programs",
+          "description": "List of cards for recurring programs. Each has a title and can set text, needs, photo, ends, park, park_from and visits. The Status sensor then lists carded programs that stopped and regular programs without a card."
         }
       }
     }

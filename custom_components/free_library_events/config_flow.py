@@ -35,19 +35,25 @@ from .config import (
     updated_entry_options,
 )
 from .const import (
+    CONF_AGE_LEEWAY,
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
     CONF_DIGEST_ROUTES,
+    CONF_EXTRA_FAVORITES,
     CONF_FILTER_MODE,
+    CONF_LONGEST_WALK,
     CONF_PUBLISH_WEBCAL,
     CONF_SCAN_INTERVAL,
     CONF_WEBCAL_NAME,
     CONF_WEBCAL_TOKEN,
     CONFIG_ENTRY_MINOR_VERSION,
     DOMAIN,
+    MAX_AGE_LEEWAY,
     MAX_CALENDAR_DURATION,
+    MAX_EXTRA_FAVORITES,
+    MAX_LONGEST_WALK,
     MAX_SCAN_INTERVAL,
     MAX_WEBCAL_NAME_LENGTH,
     MIN_CALENDAR_DURATION,
@@ -119,13 +125,20 @@ def _branch_choices(
 
 
 def _behavior_schema(defaults: dict[str, Any]) -> probatio.Schema:
-    """Return matching and timing behavior fields."""
+    """Return the matching, timing and email fields."""
 
     return probatio.Schema(
         {
             probatio.Required(
                 CONF_FILTER_MODE, default=defaults[CONF_FILTER_MODE]
             ): SelectSelector(SelectSelectorConfig(options=list(FILTER_MODE_FITS))),
+            probatio.Required(
+                CONF_AGE_LEEWAY, default=defaults[CONF_AGE_LEEWAY]
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0, max=MAX_AGE_LEEWAY, step=1, mode=NumberSelectorMode.BOX
+                )
+            ),
             probatio.Required(
                 CONF_CALENDAR_DURATION,
                 default=defaults[CONF_CALENDAR_DURATION],
@@ -148,6 +161,18 @@ def _behavior_schema(defaults: dict[str, Any]) -> probatio.Schema:
                     mode=NumberSelectorMode.BOX,
                 )
             ),
+            probatio.Required(
+                CONF_LONGEST_WALK, default=defaults[CONF_LONGEST_WALK]
+            ): NumberSelector(
+                NumberSelectorConfig(
+                    min=0, max=MAX_LONGEST_WALK, step=1, mode=NumberSelectorMode.BOX
+                )
+            ),
+            # Suggested, not a default, so that removing the last name saves.
+            probatio.Optional(
+                CONF_EXTRA_FAVORITES,
+                description={"suggested_value": defaults[CONF_EXTRA_FAVORITES]},
+            ): TextSelector(TextSelectorConfig(multiple=True)),
         }
     )
 
@@ -256,6 +281,8 @@ _LIVE_OPTIONS = frozenset(
         CONF_WEBCAL_TOKEN,
         CONF_API_KEY,
         CONF_DIGEST_ROUTES,
+        CONF_LONGEST_WALK,
+        CONF_EXTRA_FAVORITES,
     }
 )
 _WEBCAL_URL_UNAVAILABLE = (
@@ -273,6 +300,9 @@ _LIMIT_PLACEHOLDERS = {
     "min_scan_interval": str(MIN_SCAN_INTERVAL),
     "max_scan_interval": str(MAX_SCAN_INTERVAL),
     "max_webcal_name": str(MAX_WEBCAL_NAME_LENGTH),
+    "max_age_leeway": str(MAX_AGE_LEEWAY),
+    "max_longest_walk": str(MAX_LONGEST_WALK),
+    "max_extra_favorites": str(MAX_EXTRA_FAVORITES),
 }
 
 
@@ -516,11 +546,13 @@ class FreeLibraryEventsOptionsFlow(config_entries.OptionsFlowWithReload):
     async def async_step_behavior(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Edit filtering and timing controls."""
+        """Edit matching, timing and email controls."""
 
         current = normalize_options(self.config_entry.options)
         errors: dict[str, str] = {}
         if user_input is not None:
+            # The form leaves out an emptied list.
+            user_input = {CONF_EXTRA_FAVORITES: [], **user_input}
             try:
                 options = normalize_options({**current, **user_input})
             except (TypeError, ValueError) as err:

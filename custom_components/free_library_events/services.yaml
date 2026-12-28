@@ -8,3 +8,19 @@ render_digest:
       default: false
       selector:
         boolean:
+    calendar:
+      selector:
+        entity:
+          filter:
+            domain: calendar
+    weather:
+      selector:
+        entity:
+          filter:
+            domain: weather
+    days_off:
+      selector:
+        object:
+    programs:
+      selector:
+        object:

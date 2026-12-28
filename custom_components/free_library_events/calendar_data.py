@@ -7,11 +7,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from .const import (
+    CONF_AGE_LEEWAY,
     CONF_BIRTH_DATE,
     CONF_CALENDAR_DURATION,
     CONF_FILTER_MODE,
 )
-from .email_render import (
+from .event_links import (
     event_age_categories,
     event_calendar_location,
     event_details_url,
@@ -45,10 +46,11 @@ def build_calendar_items(
 
     birth_date = date.fromisoformat(str(config[CONF_BIRTH_DATE]))
     filter_mode = str(config[CONF_FILTER_MODE])
+    leeway = int(str(config[CONF_AGE_LEEWAY]))
     duration = int(str(config[CONF_CALENDAR_DURATION]))
     items: list[LibraryCalendarItem] = []
     for event in events:
-        if not event_matches(event, birth_date, filter_mode):
+        if not event_matches(event, birth_date, filter_mode, leeway):
             continue
         start, end = event_calendar_span(event, duration)
         availability = stated_availability(event)

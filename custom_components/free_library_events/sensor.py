@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, tzinfo
 from typing import Any
 
@@ -16,7 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .config import entry_config
-from .const import CONF_BIRTH_DATE, CONF_FILTER_MODE, DOMAIN
+from .const import CONF_AGE_LEEWAY, CONF_BIRTH_DATE, CONF_FILTER_MODE, DOMAIN
 from .coordinator import (
     LibraryConfigEntry,
     LibraryData,
@@ -32,6 +32,7 @@ from .coordinator import (
 from .entity import service_device_info
 from .matching import event_matches
 from .model import BRANCHES, current_week_start
+from .programs import ProgramNotices
 
 PARALLEL_UPDATES = 0
 
@@ -53,6 +54,7 @@ class _StatusProjection:
     expanded_capped_sources: tuple[tuple[str, SourceExpansionDetails], ...] = ()
     unavailable_current_age_sources: tuple[str, ...] = ()
     last_attempt: RefreshAttempt | None = None
+    notices: ProgramNotices = field(default_factory=ProgramNotices)
 
     def attributes(self) -> dict[str, object]:
         """Return fresh Home Assistant attributes from the immutable snapshot."""
@@ -60,6 +62,8 @@ class _StatusProjection:
         attributes: dict[str, object] = {
             "cached_events": self.cached_events,
             "week_events": self.week_events,
+            "stopped_programs": list(self.notices.stopped),
+            "new_programs": list(self.notices.new),
         }
         if (attempt := self.last_attempt) is not None:
             attributes.update(
@@ -116,6 +120,8 @@ def _build_status_projection(
     last_update_success: bool,
     birth_date: date,
     filter_mode: str,
+    leeway_months: int,
+    notices: ProgramNotices,
     evaluation_time: datetime,
 ) -> _StatusProjection:
     """Build one bounded status projection from cached coordinator data."""
@@ -133,7 +139,7 @@ def _build_status_projection(
         1
         for event in data.events
         if week_start <= event.event_date <= week_end
-        and event_matches(event, birth_date, filter_mode)
+        and event_matches(event, birth_date, filter_mode, leeway_months)
     )
     if not last_update_success:
         state = "error"
@@ -163,6 +169,7 @@ def _build_status_projection(
             source_label(key) for key in relevant_error_keys
         ),
         last_attempt=last_attempt,
+        notices=notices,
     )
 
 
@@ -192,6 +199,7 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
         config = entry_config(entry.data, entry.options)
         self._birth_date = date.fromisoformat(config[CONF_BIRTH_DATE])
         self._filter_mode = str(config[CONF_FILTER_MODE])
+        self._leeway_months = int(config[CONF_AGE_LEEWAY])
         evaluation_time = self._sync_time_zone(coordinator.hass)
         self._projection = _build_status_projection(
             coordinator.data,
@@ -199,6 +207,8 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
             coordinator.last_update_success,
             self._birth_date,
             self._filter_mode,
+            self._leeway_months,
+            self.coordinator.email_memory.notices,
             evaluation_time,
         )
         self._cancel_projection_deadline: Callable[[], None] | None = None
@@ -284,6 +294,8 @@ class LibraryStatusSensor(CoordinatorEntity[LibraryDataCoordinator], SensorEntit
             self.coordinator.last_update_success,
             self._birth_date,
             self._filter_mode,
+            self._leeway_months,
+            self.coordinator.email_memory.notices,
             evaluation_time,
         )
         if projection == self._projection:

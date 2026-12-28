@@ -15,6 +15,7 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
 
+import probatio
 import pytest
 from freezegun.api import FrozenDateTimeFactory
 from homeassistant.components.calendar import CalendarEvent
@@ -24,7 +25,12 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
 )
 from homeassistant.const import CONF_API_KEY, STATE_UNAVAILABLE
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -72,21 +78,30 @@ from custom_components.free_library_events.config_flow import (
     FreeLibraryEventsOptionsFlow,
 )
 from custom_components.free_library_events.const import (
+    ATTR_CALENDAR,
+    ATTR_DAYS_OFF,
     ATTR_EMBED_IMAGES,
     ATTR_FORCE_REFRESH,
+    ATTR_PROGRAMS,
+    ATTR_WEATHER,
+    CONF_AGE_LEEWAY,
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
     CONF_DIGEST_ROUTES,
+    CONF_EXTRA_FAVORITES,
     CONF_FILTER_MODE,
+    CONF_LONGEST_WALK,
     CONF_PUBLISH_WEBCAL,
     CONF_SCAN_INTERVAL,
     CONF_WEBCAL_NAME,
     CONF_WEBCAL_TOKEN,
     CONFIG_ENTRY_MINOR_VERSION,
     DOMAIN,
+    MAX_AGE_LEEWAY,
     MAX_CALENDAR_DURATION,
+    MAX_LONGEST_WALK,
     MAX_SCAN_INTERVAL,
     MAX_WEBCAL_NAME_LENGTH,
     MIN_CALENDAR_DURATION,
@@ -243,6 +258,9 @@ async def test_branch_picker_uses_home_and_keeps_selection(
     assert entry.options[CONF_API_KEY] == key
     assert set(entry.options) <= set(BEHAVIOR_INPUT) | {
         CONF_API_KEY,
+        CONF_AGE_LEEWAY,
+        CONF_EXTRA_FAVORITES,
+        CONF_LONGEST_WALK,
         CONF_PUBLISH_WEBCAL,
         CONF_WEBCAL_NAME,
     }
@@ -834,6 +852,18 @@ async def test_webcal_preview_rejects_competing_update(
             f"{MIN_SCAN_INTERVAL} to {MAX_SCAN_INTERVAL} seconds",
         ),
         (
+            "behavior",
+            {CONF_AGE_LEEWAY: 2.5},
+            "invalid_age_leeway",
+            f"0 to {MAX_AGE_LEEWAY} months",
+        ),
+        (
+            "behavior",
+            {CONF_LONGEST_WALK: 2.5},
+            "invalid_longest_walk",
+            f"0 to {MAX_LONGEST_WALK} minutes",
+        ),
+        (
             "webcal",
             {CONF_PUBLISH_WEBCAL: False, CONF_WEBCAL_NAME: " "},
             "invalid_webcal_name",
@@ -912,6 +942,24 @@ async def test_options_flow_with_no_webcal_url(
         assert entry.options[CONF_PUBLISH_WEBCAL] is False
         assert entry.options["future_behavior"] == {"enabled": True}
     assert CONF_WEBCAL_TOKEN not in entry.options
+
+
+def test_a_stored_broad_mode_becomes_recommended() -> None:
+    config = entry_config(PROFILE_INPUT, BEHAVIOR_INPUT | {CONF_FILTER_MODE: "Broad"})
+    assert config[CONF_FILTER_MODE] == "Recommended"
+
+
+async def test_the_last_extra_favorite_can_be_removed(hass: HomeAssistant) -> None:
+    entry = make_config_entry(options={CONF_EXTRA_FAVORITES: ["Music with Sam"]})
+    entry.add_to_hass(hass)
+
+    result = await _open_options_step(hass, entry, "behavior")
+    form = result["data_schema"]({})
+    assert CONF_EXTRA_FAVORITES not in form
+    with patch.object(hass.config_entries, "async_reload", new_callable=AsyncMock):
+        await hass.config_entries.options.async_configure(result["flow_id"], form)
+        await hass.async_block_till_done()
+    assert entry.options[CONF_EXTRA_FAVORITES] == []
 
 
 def test_entry_config_enforces_non_ui_bounds() -> None:
@@ -1685,7 +1733,6 @@ async def test_setup_entities_action_and_redacted_diagnostics(
         },
         (str(image_path), str(unused_image_path)),
         image_path.parent,
-        {image_url: "hero", unused_image_url: "side"},
     )
     original_data = entry.runtime_data.data
     assert original_data is not None
@@ -1746,7 +1793,6 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     assert f'src="{fallback_url}"' in embedded["html"]
     assert "cid:event-02.png" not in embedded["html"]
     json.dumps(embedded)
-    assert 'class="event-hero-image-cell"' in embedded["html"]
     schedule.assert_called_once()
 
     with (
@@ -1780,12 +1826,11 @@ async def test_setup_entities_action_and_redacted_diagnostics(
     ]
     assert "storage unavailable" not in repr(remote_fallback)
     assert f'src="{image_url}"' in remote_fallback["html"]
-    assert 'class="event-poster-image-cell"' in remote_fallback["html"]
     assert 'src="cid:' not in remote_fallback["html"]
     assert f'src="{unused_image_url}"' not in remote_fallback["html"]
-    images = render.call_args.kwargs["images"]
-    assert images[fallback_url] == (fallback_url, "side")
-    assert images[image_url] == (image_url, "side")
+    photos = render.call_args.kwargs["facts"].photos
+    assert photos[fallback_url].src == fallback_url
+    assert photos[image_url].src == image_url
 
     diagnostics = await async_get_config_entry_diagnostics(hass, entry)
     assert "private-routing-key" not in repr(diagnostics)
@@ -1842,11 +1887,6 @@ async def test_digest_routing_requires_consent_and_fixed_branch_events(
         other = (
             replace(event, modality="online"),
             replace(event, venue="Example Park", start_time=time(11)),
-            make_event(
-                event,
-                description="In bad weather the program will move indoors.",
-                start_time=time(12),
-            ),
         )
         coordinator.data = replace(coordinator.data, events=other)
         await _render_digest(hass, settings)
@@ -1855,7 +1895,11 @@ async def test_digest_routing_requires_consent_and_fixed_branch_events(
             coordinator.data,
             events=(
                 *other,
-                replace(event, start_time=time(13)),
+                make_event(
+                    event,
+                    description="In bad weather the program will move indoors.",
+                    start_time=time(13),
+                ),
                 replace(event, start_time=time(14)),
             ),
         )
@@ -1865,12 +1909,9 @@ async def test_digest_routing_requires_consent_and_fixed_branch_events(
         aioclient_mock.post(f"{_MATRIX}/driving-car", status=429)
         result = await _render_digest(hass, settings)
         assert aioclient_mock.call_count == 2
-        assert result["metadata"]["included_count"] == 5
-        assert (
-            " ".join(result["html"].split()).count("Walk 1.0 km (13 min) · Drive —")
-            == 2
-        )
-        assert result["html"].count("OpenStreetMap contributors") == 1
+        assert result["metadata"]["included_count"] == 4
+        assert result["html"].count("13 min") == 2
+        assert result["html"].count("openstreetmap.org/copyright") == 1
         assert key not in repr(result)
         assert "Walk" not in repr(result["metadata"])
         assert (
@@ -1882,7 +1923,7 @@ async def test_digest_routing_requires_consent_and_fixed_branch_events(
         aioclient_mock.post(f"{_MATRIX}/driving-car", status=503)
         failed = await _render_digest(hass, settings)
         assert "openrouteservice" not in failed["html"]
-        assert failed["metadata"]["included_count"] == 5
+        assert failed["metadata"]["included_count"] == 4
 
         async def revoke(*_):
             hass.config_entries.async_update_entry(
@@ -1901,11 +1942,121 @@ async def test_digest_routing_requires_consent_and_fixed_branch_events(
         assert error.value.translation_key == "settings_changed_during_render"
 
 
-async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
+async def test_digest_reads_the_household_and_remembers_programs(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    today = datetime(2027, 1, 3, 18, tzinfo=LOCAL_TIME_ZONE)
+    event = replace(
+        _baby_storytime(BRANCHES["SWK"], "Baby"), event_date=date(2027, 1, 4)
+    )
+    entry = make_config_entry(options={CONF_BRANCHES: ["SWK"]})
+    entry.add_to_hass(hass)
+    calls: list[ServiceCall] = []
+
+    async def answer(call: ServiceCall) -> ServiceResponse:
+        calls.append(call)
+        entity_id = call.data["entity_id"]
+        if call.domain == "weather":
+            return {
+                entity_id: {
+                    "forecast": [
+                        {
+                            "datetime": "2027-01-04T06:00:00-05:00",
+                            "is_daytime": True,
+                            "condition": "rainy",
+                            "temperature": 44,
+                        }
+                    ]
+                }
+            }
+        return {
+            entity_id: {
+                "events": [
+                    {
+                        "start": "2027-01-04",
+                        "end": "2027-01-05",
+                        "summary": "Daycare closed",
+                    }
+                ]
+            }
+        }
+
+    with (
+        patch.object(
+            LibraryClient, "async_fetch_feed", return_value=parsed_feed(event)
+        ),
+        patch("custom_components.free_library_events.dt_util.now", return_value=today),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        for domain, service in (
+            ("calendar", "get_events"),
+            ("weather", "get_forecasts"),
+        ):
+            hass.services.async_remove(domain, service)
+            hass.services.async_register(
+                domain, service, answer, supports_response=SupportsResponse.ONLY
+            )
+        hass.states.async_set("weather.outside", "rainy", {"supported_features": 4})
+        request = {
+            ATTR_FORCE_REFRESH: False,
+            ATTR_CALENDAR: "calendar.family",
+            ATTR_WEATHER: "weather.outside",
+            ATTR_DAYS_OFF: [{"label": "No daycare", "match": "daycare closed"}],
+            ATTR_PROGRAMS: [{"title": "Puppet Hour", "ends": "11:30"}],
+        }
+        response = await _render_digest(hass, request)
+        await hass.async_block_till_done()
+
+        assert "No daycare" in response["html"] and "44°" in response["html"]
+        assert response["metadata"]["calendar_available"] is True
+        assert {call.data.get("type") for call in calls} == {None, "twice_daily"}
+        stored = hass_storage[f"{DOMAIN}.email"]["data"]
+        assert stored["last_listed"] == {"Puppet Hour": "2027-01-03"}
+
+        with patch(
+            "custom_components.free_library_events.dt_util.now",
+            return_value=today + timedelta(weeks=5),
+        ):
+            data = entry.runtime_data.data
+            key = next(iter(data.source_statuses))
+            entry.runtime_data.data = replace(
+                data,
+                source_statuses={
+                    **data.source_statuses,
+                    key: replace(data.source_statuses[key], ordered=False),
+                },
+            )
+            await _render_digest(hass, request)
+            entry.runtime_data.data = data
+            assert hass_storage[f"{DOMAIN}.email"]["data"]["stopped"] == []
+            await _render_digest(hass, request)
+        await hass.async_block_till_done()
+        status = hass.states.get("sensor.free_library_events_status")
+        assert status is not None
+        assert status.attributes["stopped_programs"] == ["Puppet Hour"]
+        assert status.attributes["new_programs"] == []
+
+        hass.services.async_remove("calendar", "get_events")
+        response = await _render_digest(hass, request)
+        assert response["metadata"]["calendar_available"] is False
+
+        with pytest.raises(probatio.Invalid):
+            await _render_digest(
+                hass, {ATTR_DAYS_OFF: [{"label": "Off", "match": "("}]}
+            )
+
+    assert await hass.config_entries.async_remove(entry.entry_id)
+    assert f"{DOMAIN}.email" not in hass_storage
+
+
+async def test_sunday_refresh_prepares_only_matching_images_before_a_challenge(
     hass: HomeAssistant, aioclient_mock, freezer: FrozenDateTimeFactory
 ) -> None:
-    freezer.move_to("2026-07-19 16:00:00+00:00")
-    entry = make_config_entry(options={CONF_BRANCHES: ["SWK"]})
+    freezer.move_to("2026-07-18 16:00:00+00:00")
+    entry = make_config_entry(
+        options={CONF_BRANCHES: ["SWK"], CONF_FILTER_MODE: "Broad"}
+    )
     entry.add_to_hass(hass)
     url = "https://libwww.freelibrary.org/images/storytime.png"
     other = "https://libwww.freelibrary.org/images/other.png"
@@ -1931,7 +2082,7 @@ async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
         assert (await async_get_config_entry_diagnostics(hass, entry))[
             "image_preparation"
         ] is None
-        freezer.move_to("2026-07-20 09:00:00+00:00")
+        freezer.move_to("2026-07-19 09:00:00+00:00")
         await coordinator.async_refresh()
         await hass.async_block_till_done(wait_background_tasks=True)
         await coordinator.async_refresh()
@@ -1966,12 +2117,12 @@ async def test_monday_refresh_prepares_only_matching_images_before_a_challenge(
         event = original
         freezer.tick(timedelta(hours=1))
         expired = await _render_digest(hass, options)
-        assert expired["metadata"]["prepared_image_count"] == 0
+        assert expired["metadata"]["prepared_image_count"] == 1
         assert expired["metadata"]["image_preparation"]["expired_count"] == 1
         assert expired["metadata"]["image_preparation"]["fresh_count"] == 0
         assert result["metadata"]["image_preparation"] == prepared
-        assert expired["metadata"]["image_download_failure_count"] == 1
-        assert f'src="{url}"' in expired["html"]
+        assert expired["metadata"]["image_download_failure_count"] == 0
+        assert f'src="{url}"' not in expired["html"]
         assert aioclient_mock.call_count == 2
         freezer.move_to("2026-07-27 09:00:00+00:00")
         await coordinator.async_refresh()
@@ -2098,11 +2249,10 @@ async def test_digest_keeps_chronological_groups_when_image_download_fails(
     assert [event_identity(event) for event in download.await_args.args[1]] == [
         event_identity(event) for event in (near_monday, near_tuesday, far_monday)
     ]
-    assert response["html"].count('class="event-day-title"') == 2
-    assert response["html"].index("Monday, July 20") < response["html"].index(
-        "Tuesday, July 21"
+    assert response["message"].count("Monday 20") == 1
+    assert response["message"].index("Monday 20") < response["message"].index(
+        "Tuesday 21"
     )
-    assert response["message"].count("MONDAY, JULY 20") == 1
     assert response["metadata"]["included_occurrence_ids"] == [
         event_identity(event) for event in events[:3]
     ]
@@ -2232,6 +2382,41 @@ async def test_render_digest_rejects_superseded_entry_during_refresh(
     assert failure.value.translation_domain == DOMAIN
     assert failure.value.translation_key == "settings_changed_during_render"
     assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_removing_the_entry_during_a_photo_download_leaves_no_storage(
+    hass: HomeAssistant, hass_storage: dict[str, Any]
+) -> None:
+    entry = make_config_entry()
+    entry.add_to_hass(hass)
+    event = replace(
+        make_event(event_date=datetime.now(LOCAL_TIME_ZONE).date()),
+        image_url="https://libwww.freelibrary.org/images/storytime.png",
+    )
+
+    async def remove_entry(*_: Any) -> ImageDownloadBatch:
+        await hass.config_entries.async_remove(entry.entry_id)
+        return ImageDownloadBatch((), 1, 1, ("failed",))
+
+    with (
+        patch.object(
+            LibraryClient, "async_fetch_feed", return_value=parsed_feed(event)
+        ),
+        patch(
+            "custom_components.free_library_events.async_download_event_images",
+            side_effect=remove_entry,
+        ),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        with pytest.raises(HomeAssistantError) as failure:
+            await _render_digest(
+                hass, {ATTR_FORCE_REFRESH: False, ATTR_EMBED_IMAGES: True}
+            )
+        await hass.async_block_till_done()
+
+    assert failure.value.translation_key == "settings_changed_during_render"
+    assert f"{DOMAIN}.email" not in hass_storage
 
 
 async def test_digest_and_button_wait_for_an_inflight_refresh(
@@ -2486,7 +2671,9 @@ async def test_refresh_replaces_partial_data_retains_failed_cache_and_recovers(
         response = await _render_digest(hass, {ATTR_FORCE_REFRESH: False})
         assert response["metadata"]["included_count"] == 1
         assert "Recovered Sunday event" in response["html"]
-        assert "Next Monday event" not in response["html"]
+        assert response["html"].index("Recovered") < response["html"].index(
+            "Next Monday event"
+        )
         assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -2935,7 +3122,7 @@ def test_webcal_serializes_current_filtered_events_as_rfc5545() -> None:
     )
     items = build_calendar_items(
         (event,),
-        USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15"},
+        USER_INPUT | {CONF_BIRTH_DATE: "2025-11-15", CONF_AGE_LEEWAY: 0},
     )
 
     rendered = render_icalendar(
@@ -3351,10 +3538,7 @@ async def test_supplemental_coverage_disclosure(
 
     metadata = response["metadata"]
     if operational_failure:
-        assert (
-            "Some feed requests failed or have unresolved coverage limits"
-            in response["message"]
-        )
+        assert "Some library listings couldn’t be read" in response["message"]
         assert "Charles Santore Library — Young Adult" not in response["message"]
         assert "offline" not in response["message"]
         assert metadata["supplemental_age_failures"] == [
@@ -3610,7 +3794,7 @@ async def _press_refresh(hass: HomeAssistant) -> None:
     )
 
 
-async def _render_digest(hass: HomeAssistant, data: dict[str, bool]) -> ServiceResponse:
+async def _render_digest(hass: HomeAssistant, data: dict[str, Any]) -> ServiceResponse:
     response = await hass.services.async_call(
         DOMAIN, SERVICE_RENDER_DIGEST, data, blocking=True, return_response=True
     )
