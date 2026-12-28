@@ -24,6 +24,7 @@ from custom_components.free_library_events.const import (
     DOMAIN,
 )
 from custom_components.free_library_events.coordinator import LibraryDataCoordinator
+from custom_components.free_library_events.email_memory import EmailMemory
 from custom_components.free_library_events.model import (
     BRANCHES,
     Branch,
@@ -99,7 +100,13 @@ def make_coordinator(
     birth_date: date = date(2025, 1, 15),
 ) -> LibraryDataCoordinator:
     return LibraryDataCoordinator(
-        hass, entry, client, branches, birth_date, timedelta(hours=6)
+        hass,
+        entry,
+        client,
+        branches,
+        birth_date,
+        timedelta(hours=6),
+        EmailMemory(hass),
     )
 
 

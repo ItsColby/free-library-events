@@ -1,1051 +1,654 @@
-"""Email and calendar presentation for Free Library event digests."""
+"""Draw the weekly email for a phone, from facts already decided elsewhere.
+
+Every row is sized before sending, because an email cannot measure itself: photos end
+level with the text beside them and a line of facts never runs onto a second row.
+"""
 
 from __future__ import annotations
 
 import html
 import re
-import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from itertools import groupby
-from typing import Literal
+from math import ceil, sqrt
 
-from .model import (
-    AGE_CATEGORY_ORDER,
-    EN_DASH,
-    TIMEZONE,
-    Branch,
-    Description,
-    DescriptionNode,
-    Event,
-    event_calendar_span,
-    event_identity,
-    format_age,
-    format_calendar_timestamp,
-    format_event_time,
-    has_positive_claim,
-    stated_availability,
+from .letter_widths import line_count, text_width
+
+NBSP = "\N{NO-BREAK SPACE}"
+_INK = "#2b2440"
+_SOFT = "#544e66"
+_LINK = "#1f4fa8"
+_FAVORITE = "#b0215f"
+_OFF = "#1b6b3a"
+_PROBLEM = "#b00d28"
+_STATUS = "#c8102e"
+_LATER = "#fff6dc"
+_TABLE = 'role="presentation" border="0" cellpadding="0" cellspacing="0"'
+_WEEKDAY_COLORS = (
+    "#ffe5ea",
+    "#e4f0ff",
+    "#e7f6e4",
+    "#f1e8fd",
+    "#fdeed2",
+    "#e0f4f4",
+    "#fff1d6",
 )
-
-MIDDLE_DOT = "\N{MIDDLE DOT}"
-MAX_DISPLAY_TITLE_LENGTH = 180
-MAX_CALENDAR_DETAILS_CHARS = 1_200
-MAX_CALENDAR_URL_LENGTH = 4_096
-MAX_EVENT_CHIPS = 5
-EMAIL_CONTENT_WIDTH = 680
-EMAIL_POSTER_IMAGE_WIDTH = 260
-_SOURCE_NOTE = (
-    "Some feed requests failed or have unresolved coverage limits. "
-    "Use the official branch calendars to check for other events."
-)
-_ELIGIBILITY_DISCLAIMER = (
-    "Local age rules were applied to fetched event data. "
-    "Confirm eligibility, registration, and current times in the official listing."
-)
+# A Pixel 6a is 412 px wide; page and card padding leave this for text.
+_CARD_WIDTH = 368
+_GAP = 12
+_WIDE_PHOTO = 1.9
+_HEART = "\N{GROWING HEART}"
 
 
-type CardImage = tuple[str, Literal["side", "hero"]]
+# The usual shape of the library's photos, for one that was never measured.
+DEFAULT_PHOTO_RATIO = 1.3
 
 
-@dataclass(frozen=True)
-class DigestCard:
-    event: Event
-    excerpt: Description
-    truncated: bool
-    image: CardImage | None
-    travel: str
+@dataclass(frozen=True, slots=True)
+class EmailPhoto:
+    """An image source and its width divided by its height."""
+
+    src: str
+    ratio: float
 
 
-def icon_for(event: Event) -> str:
-    text = event.title.lower()
-    if re.search(r"\b(?:read(?:ing)?|story(?:time)?|books?)\b", text):
-        return "\U0001f4da"
-    if re.search(r"\b(?:music|sing(?:ing)?|karaoke)\b", text):
-        return "\U0001f3b5"
-    if re.search(r"\b(?:crafts?|origami|art)\b", text):
-        return "\U0001f3a8"
-    if re.search(r"\b(?:playgroup|play group|playtime)\b", text):
-        return "\U0001f9f8"
-    return "\N{SPARKLES}"
+@dataclass(frozen=True, slots=True)
+class EmailEvent:
+    """One event as the email states it."""
+
+    day: date
+    title: str
+    icon: str
+    time: str
+    place: str
+    details_url: str
+    map_url: str = ""
+    walk: bool = False
+    minutes: int | None = None
+    ages: str = ""
+    through: str = ""
+    text: tuple[str, ...] = ()
+    cut: bool = False
+    same_as: str = ""
+    status: str = ""
+    closed: bool = False
+    favorite: bool = False
+    visits: int = 0
+    near: bool = False
+    calendar_url: str = ""
+    on_calendar: bool = False
+    next_date: str = ""
+    clash: str = ""
+    photo: EmailPhoto | None = None
+
+    @property
+    def canceled(self) -> bool:
+        return self.closed and self.status != "Full"
 
 
-_CONDITIONAL_LOCATION_LABEL = "Location depends on weather"
-_CONDITIONAL_LOCATION_DETAILS = (
-    f"{_CONDITIONAL_LOCATION_LABEL}; check the official listing"
-)
-_WEATHER_LOCATION_CONDITION_RE = re.compile(
-    r"\b(?:cooler|warmer) weather\b|"
-    r"\b(?:if|when|in(?: case of)?|during)\s+(?:the\s+)?"
-    r"(?:(?:unfavorable|inclement|bad|rainy|cold|hot|wet)\s+)?weather\b|"
-    r"\b(?:depending on|based on) (?:the )?weather\b|"
-    r"\bif it rains\b|\bin case of rain\b",
-    re.IGNORECASE,
-)
-_WEATHER_LOCATION_SUBJECT = (
-    r"(?:we(?:['\u2019]ll)?|it(?:['\u2019]ll)?|"
-    r"(?:(?:the|this|our)\s+)?(?:program|event|storytime))"
-)
-_WEATHER_LOCATION_MOVE = (
-    rf"\b{_WEATHER_LOCATION_SUBJECT}\s+(?:(?:will|may|might|could|can)\s+)?(?:be\s+)?"
-    r"(?:moves?|moved|relocat(?:e|es|ed))\s+"
-    r"(?:(?:the\s+)?(?:event|program|storytime)\s+)?"
-    r"(?:indoors?|outdoors?|inside|outside|to|into)\b"
-)
-_WEATHER_LOCATION_SETTING = (
-    rf"\b{_WEATHER_LOCATION_SUBJECT}\s+(?:(?:will|may|might|could|can)\s+)?"
-    r"(?:meet|gather|stay|be|is|are|held|(?:take|takes) place|"
-    r"have (?:the )?(?:storytime|program|event))\s+(?:held\s+)?"
-    r"(?:indoors?|outdoors?|inside|outside|in|at)\b"
-)
+@dataclass(frozen=True, slots=True)
+class ComingEvent:
+    """One row of Next week or Later."""
+
+    day: date
+    title: str
+    icon: str
+    when: str
+    place: str
+    details_url: str
+    favorite: bool = False
+    near: bool = False
 
 
-def event_location_note(event: Event) -> str:
-    """Explain a conditional physical venue, excluding cancellation-only wording."""
+@dataclass(frozen=True, slots=True)
+class DayHeading:
+    """What the day itself adds: a day-off tag and its weather."""
 
-    if event.modality == "online":
-        return ""
-    for clause in re.split(
-        r"[.!;\n]+|\b(?:but|however)\b",
-        f"{event.title}\n{event.description}",
-        flags=re.IGNORECASE,
-    ):
-        conditional_weather = _WEATHER_LOCATION_CONDITION_RE.search(clause)
-        if not (
-            conditional_weather or re.search(r"\bweather\b", clause, re.IGNORECASE)
-        ) or re.search(r"\bregardless of (?:the )?weather\b", clause, re.IGNORECASE):
-            continue
-        if (
-            conditional_weather
-            and has_positive_claim(_WEATHER_LOCATION_SETTING, clause)
-        ) or (
+    off: str = ""
+    weather: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class WeeklyEmail:
+    """Everything one email says."""
+
+    name: str
+    week_start: date
+    week_end: date
+    events: tuple[EmailEvent, ...]
+    days: dict[date, DayHeading]
+    days_off: tuple[str, ...] = ()
+    calendar_failed: bool = False
+    listings_failed: bool = False
+    next_weekend: str = ""
+    next_week: tuple[ComingEvent, ...] = ()
+    next_week_off: tuple[tuple[date, str, tuple[ComingEvent, ...]], ...] = ()
+    next_week_regulars: int = 0
+    later: tuple[ComingEvent, ...] = ()
+    credit_routes: bool = False
+    preheader: str = ""
+
+    @property
+    def title(self) -> str:
+        return f"{self.name}’s Library Dates"
+
+    @property
+    def count(self) -> int:
+        return sum(not event.canceled for event in self.events)
+
+
+def short_date(day: date) -> str:
+    return f"{day:%b} {day.day}"
+
+
+def date_range(start: date, end: date) -> str:
+    last = str(end.day) if start.month == end.month else short_date(end)
+    return f"{short_date(start)} - {last}"
+
+
+def count_events(count: int) -> str:
+    return f"{count or 'no'} event{'' if count == 1 else 's'}"
+
+
+def subject(email: WeeklyEmail) -> str:
+    span = date_range(email.week_start, email.week_end)
+    favorite = _favorite(email)
+    if favorite is None:
+        return f"📚 {email.title}: {count_events(email.count)}, {span}"
+    start = favorite.time.split(" - ")[0]
+    if not start.endswith("M"):
+        start = favorite.time
+    others = f" + {email.count - 1} more" if email.count > 1 else ""
+    return f"{_HEART} {favorite.title} {favorite.day:%a} {start}{others}, {span}"
+
+
+def fits_heading(day_off: str) -> bool:
+    return text_width(f"🏡 {day_off}", 14, bold=True) <= _CARD_WIDTH
+
+
+def _favorite(email: WeeklyEmail) -> EmailEvent | None:
+    return next((e for e in email.events if e.favorite and not e.closed), None)
+
+
+def _esc(value: str) -> str:
+    return html.escape(value, quote=True).replace(NBSP, "&nbsp;")
+
+
+def _keep_last_word(text: str) -> str:
+    """Leave no short word alone on a last line."""
+
+    return _esc(re.sub(r" (\S{1,14})$", NBSP + r"\1", text))
+
+
+def _row(text: str, size: int, line: int, color: str, *, bold: bool = False) -> str:
+    weight = "font-weight:bold;" if bold else ""
+    return (
+        f'<div style="font-size:{size}px;line-height:{line}px;{weight}color:{color}">'
+        f"{text}</div>"
+    )
+
+
+def _chip(text: str, color: str) -> str:
+    return (
+        f'<span style="background:{color};color:#ffffff;font-size:12px;'
+        "line-height:18px;font-weight:bold;border-radius:9px;padding:2px 8px;"
+        f'white-space:nowrap">{_esc(text)}</span>'
+    )
+
+
+def _tag(event: EmailEvent) -> tuple[str, str] | None:
+    if event.status:
+        return event.status, _STATUS
+    if not event.favorite:
+        return None
+    visits = f" · {event.visits} visits" if event.visits > 1 else ""
+    return f"{_HEART} Favorite{visits}", _FAVORITE
+
+
+def _tag_width(event: EmailEvent) -> float:
+    tag = _tag(event)
+    return text_width(tag[0], 12, bold=True) + 24 if tag else 0
+
+
+def _title_html(event: EmailEvent) -> tuple[str, str]:
+    """Return the title row and any tag that belongs on the row below it."""
+
+    size = 16
+    width = text_width(f"{event.icon} {event.title}", size, bold=True) + 4
+    tag = _tag(event)
+    words = _keep_last_word(event.title)
+    words = re.sub(
+        r"\d{4}-\d{4}", r'<span style="white-space:nowrap">\g<0></span>', words
+    )
+    if event.canceled:
+        words = f"<s>{words}</s>"
+    link = (
+        f'<a href="{_esc(event.details_url)}" style="display:block;font-size:{size}px;'
+        f"line-height:{size + 5}px;font-weight:bold;"
+        f'color:{_SOFT if event.canceled else _LINK};text-decoration:none">'
+        f"{event.icon} {words}</a>"
+    )
+    if tag is None:
+        return link, ""
+    chip = _chip(*tag)
+    if _CARD_WIDTH - _tag_width(event) < width <= _CARD_WIDTH:
+        return link, chip
+    return (
+        (
+            f'<table {_TABLE} width="100%"><tr><td valign="top">{link}</td>'
+            '<td valign="top" align="right" style="padding-left:8px;white-space:nowrap;'
+            f'line-height:{size + 5}px">{chip}</td></tr></table>'
+        ),
+        "",
+    )
+
+
+def _pill(event: EmailEvent) -> tuple[str, float]:
+    """Return the calendar button or its done mark, with the width it takes."""
+
+    if event.on_calendar:
+        text = "✓ On calendar"
+        return (
             (
-                conditional_weather
-                or re.search(r"\b(?:may|might|could)\b", clause, re.IGNORECASE)
-            )
-            and has_positive_claim(_WEATHER_LOCATION_MOVE, clause)
-        ):
-            return f"{_CONDITIONAL_LOCATION_DETAILS} before traveling."
-    return ""
-
-
-def _card_time(event: Event) -> str:
-    """Shorten the official time: no :00, and a shared AM or PM named once."""
-
-    label = format_event_time(event).replace(":00 ", " ")
-    start, _separator, end = label.partition(f" {EN_DASH} ")
-    for meridiem in (" AM", " PM"):
-        if start.endswith(meridiem) and end.endswith(meridiem):
-            return f"{start.removesuffix(meridiem)}{EN_DASH}{end}"
-    return label
-
-
-def _event_location_parts(event: Event) -> tuple[str, str]:
-    """Return a destination label and its unlinked attendance and host context."""
-
-    if event.modality == "online":
-        return "Online", ""
-    conditional = bool(event_location_note(event))
-    location = (
-        _CONDITIONAL_LOCATION_LABEL if conditional else event.venue or event.branch.name
-    )
-    if event.room and not conditional:
-        location = f"{location} {MIDDLE_DOT} {event.room}"
-    context = f" {MIDDLE_DOT} Online option" if event.modality == "hybrid" else ""
-    if event.venue or conditional:
-        context += f" {MIDDLE_DOT} Hosted by {event.branch.name}"
-    return location, context
-
-
-def event_location_summary(event: Event) -> str:
-    """Return the visible venue, room, and off-site hosting context."""
-
-    location, context = _event_location_parts(event)
-    return location + context
-
-
-def _event_location_html(event: Event) -> str:
-    """Render map-linked physical context without linking virtual/host context."""
-
-    location_pin = '<span aria-hidden="true">&#128205;</span>&nbsp;'
-    location, context = _event_location_parts(event)
-    label = html.escape(location)
-    if directions := event_directions_url(event):
-        label = (
-            '<a class="event-location-link" '
-            f'href="{html.escape(directions, quote=True)}" '
-            'style="display:inline;padding:3px 0;color:#202124;'
-            "text-decoration:underline;"
-            'text-decoration-color:#c4c7c5;text-underline-offset:3px">'
-            f"{label}</a>"
-        )
-    return f"{location_pin}{label}{html.escape(context)}"
-
-
-def event_calendar_location(event: Event) -> str:
-    """Return a precise address or a truthful online/conditional location label."""
-
-    if event.modality == "online":
-        return "Online"
-    if event_location_note(event):
-        location = _CONDITIONAL_LOCATION_DETAILS
-    elif event.venue:
-        location = f"{event.venue}, Philadelphia, PA"
-    else:
-        room = f", {event.room}" if event.room else ""
-        location = f"{event.branch.name}{room}, {event.branch.address}"
-    return f"{location} (hybrid)" if event.modality == "hybrid" else location
-
-
-def related_link_lines(event: Event) -> list[str]:
-    """Format related links from the RSS description as plain text."""
-
-    unique_links = dict.fromkeys((link.label, link.url) for link in event.links)
-    return [f"Related: {label}: {url}" for label, url in unique_links]
-
-
-def event_details_url(event: Event) -> str:
-    """Return the event page or the closest official calendar fallback."""
-
-    return event.link or event.branch.calendar_url
-
-
-def google_calendar_url(
-    event: Event,
-    duration_minutes: int,
-    *,
-    compact: bool = False,
-) -> str:
-    """Return a bounded creation URL, or omit it if required context cannot fit."""
-
-    start, end = event_calendar_span(event, duration_minutes)
-    location_note = event_location_note(event)
-    context_parts = (
-        [location_note, f"Hosted by {event.branch.name}"] if location_note else []
-    )
-    required_parts = [f"Official event details: {event_details_url(event)}"]
-    if event.end_at is None:
-        required_parts.append(
-            "No end time was found in the parsed feed. This link uses "
-            f"{duration_minutes} minutes as a fallback; check the listing before saving."
-        )
-    parameters = {
-        "action": "TEMPLATE",
-        "text": bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH),
-        "dates": f"{format_calendar_timestamp(start)}/{format_calendar_timestamp(end)}",
-        "ctz": TIMEZONE,
-        "location": event_calendar_location(event),
-        "details": "",
-    }
-    base = "https://calendar.google.com/calendar/render?"
-
-    def render_url(description: str, links: Sequence[str] = ()) -> str:
-        parameters["details"] = "\n\n".join(
-            part
-            for part in (*context_parts, description, *links, *required_parts)
-            if part
-        )
-        return base + urllib.parse.urlencode(parameters)
-
-    url = render_url("")
-    if len(url) > MAX_CALENDAR_URL_LENGTH:
-        return ""
-    if compact:
-        return url
-
-    description = bounded_text(event.description, MAX_CALENDAR_DETAILS_CHARS)
-    url = render_url(description)
-    while len(url) > MAX_CALENDAR_URL_LENGTH and description:
-        overflow = len(url) - MAX_CALENDAR_URL_LENGTH
-        description = bounded_text(
-            description, max(0, len(description) - overflow - 32)
-        )
-        url = render_url(description)
-    links: list[str] = []
-    for link in related_link_lines(event):
-        candidate = render_url(description, (*links, link))
-        if len(candidate) > MAX_CALENDAR_URL_LENGTH:
-            break
-        links.append(link)
-        url = candidate
-    return url
-
-
-def _maps_search_url(query: str) -> str:
-    return "https://www.google.com/maps/search/?" + urllib.parse.urlencode(
-        {"api": "1", "query": query}
-    )
-
-
-def directions_url(branch: Branch) -> str:
-    return _maps_search_url(f"{branch.name}, {branch.address}")
-
-
-def event_at_branch(event: Event) -> bool:
-    """Only a fixed branch destination can use its route estimate."""
-
-    return not event.venue and bool(event_directions_url(event))
-
-
-def event_directions_url(event: Event) -> str:
-    """Return directions only when the physical destination is not conditional."""
-
-    if event.modality == "online" or event_location_note(event):
-        return ""
-    if not event.venue:
-        return directions_url(event.branch)
-    return _maps_search_url(f"{event.venue}, Philadelphia, PA")
-
-
-def bounded_text(value: str, maximum: int) -> str:
-    """Shorten display text at a word boundary and mark the omission."""
-
-    return clip_text(value, maximum)[0]
-
-
-def clip_text(value: str, maximum: int) -> tuple[str, bool]:
-    """Return bounded text and whether any normalized text was clipped."""
-
-    normalized = " ".join(value.split())
-    if len(normalized) <= maximum:
-        return normalized, False
-    if maximum <= 1:
-        return ("" if maximum == 0 else "\N{HORIZONTAL ELLIPSIS}"), True
-    clipped = normalized[: maximum - 1].rsplit(" ", 1)[0].rstrip(" ,;:")
-    clipped = (clipped or normalized[: maximum - 1]).rstrip()
-    return clipped + "\N{HORIZONTAL ELLIPSIS}", True
-
-
-def clip(description: Description, maximum: int) -> tuple[Description, bool]:
-    """Clip a description at the same word boundary as its plain-text excerpt."""
-
-    excerpt, truncated = clip_text(description.text, maximum)
-    if not truncated:
-        return description, False
-    return description.prefix(max(0, len(excerpt) - 1), excerpt[-1:]), True
-
-
-_PARAGRAPH = (
-    '<p class="event-description-paragraph" '
-    'style="margin:0 0 12px;color:#3c4043;font-size:15px;line-height:160%">'
-)
-_LIST = (
-    ' class="event-description-list" '
-    'style="margin:0 0 12px;padding-left:22px;color:#3c4043;'
-    'font-size:15px;line-height:160%"'
-)
-_ITEM = ' style="margin:0 0 5px"'
-_LINK_STYLE = (
-    'style="color:#174ea6;text-decoration:underline;'
-    'text-decoration-color:#a8c7fa;text-underline-offset:3px"'
-)
-
-
-def render_description(description: Description) -> str:
-    """Serialize the safe tree with the email's description styles."""
-
-    parts: list[str] = []
-    stack: list[tuple[str, int]] = []
-    index = 0
-    while index < len(description.nodes):
-        while stack and stack[-1][1] == index:
-            tag, _ = stack.pop()
-            parts.append(f"</{tag}>")
-        node = description.nodes[index]
-        index += 1
-        if node.tag == "boundary":
-            continue
-        if node.tag == "text":
-            parts.append(html.escape(node.value))
-            continue
-        if node.tag == "br":
-            parts.append("<br>")
-            continue
-        if node.tag == "p" and all(
-            child.tag == "boundary" or (child.tag == "text" and not child.value.strip())
-            for child in description.nodes[index : node.end]
-        ):
-            index = node.end
-            continue
-        parts.append(_description_open_tag(node))
-        stack.append((node.tag, node.end))
-    parts.extend(f"</{tag}>" for tag, _ in reversed(stack))
-    return "".join(parts)
-
-
-def _description_open_tag(node: DescriptionNode) -> str:
-    if node.tag == "p":
-        return _PARAGRAPH
-    if node.tag in {"ul", "ol"}:
-        return f"<{node.tag}{_LIST}>"
-    if node.tag == "li":
-        return f"<li{_ITEM}>"
-    if node.tag == "a":
-        return f'<a href="{html.escape(node.value, quote=True)}" {_LINK_STYLE}>'
-    return f"<{node.tag}>"
-
-
-def _logistics_chip_specs(
-    event: Event, searchable: str, *, conditional_location: bool
-) -> tuple[list[tuple[str, str]], bool]:
-    """Return logistics chips and whether the event is a take-home craft."""
-
-    logistics_chips: list[tuple[str, str]] = []
-    if not conditional_location and (
-        has_positive_claim(r"\b(?:outdoor|outdoors|outside)\b", searchable)
-        or (
-            event.venue
-            and re.search(
-                r"\b(?:park|square|playground|garden)\b",
-                event.venue,
-                re.IGNORECASE,
-            )
-        )
-    ):
-        logistics_chips.append(("logistics", "Outdoors"))
-    take_home_craft = has_positive_claim(
-        r"\b(?:to-go|take[ -]home)\s+(?:a\s+)?craft\b", searchable
-    )
-    if take_home_craft:
-        logistics_chips.append(("logistics", "Take-home craft"))
-    if has_positive_claim(r"\bsiblings? (?:are )?welcome\b", searchable):
-        logistics_chips.append(("logistics", "Siblings welcome"))
-    if has_positive_claim(
-        r"\b(?:kids|children) of all ages\b|\beven the littlest\b", searchable
-    ):
-        logistics_chips.append(("logistics", "All ages welcome"))
-    elif (
-        has_positive_claim(r"\brange of ages\b", searchable)
-        and len(set(event.age_categories)) <= 1
-    ):
-        logistics_chips.append(("logistics", "Broad ages"))
-    aac_board_provided = re.search(
-        r"\b(?:receive|provided|given)[^.]{0,50}\bAAC boards?\b|"
-        r"\bAAC boards?\b[^.]{0,50}\b(?:take home|provided)\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    aac_board_negated = re.search(
-        r"\bAAC boards?\b[^.]{0,35}\b(?:not|aren't|are not)\s+provided\b|"
-        r"\b(?:no|without)\s+AAC boards?\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    if aac_board_provided and not aac_board_negated:
-        logistics_chips.append(("logistics", "AAC board provided"))
-    return logistics_chips, take_home_craft
-
-
-def event_chip_specs(event: Event) -> tuple[tuple[str, str], ...]:  # noqa: C901
-    """Return bounded, prioritized highlights provable from publisher wording."""
-
-    topic_chips: list[tuple[str, str]] = []
-    action_chips: list[tuple[str, str]] = []
-    searchable = f"{event.title}\n{event.description}"
-    activity_rules = (
-        (r"\bstorytimes?\b", r"\bstorytimes?\b", "Storytime"),
-        (
-            r"\bmusic program\b|\blive music\b|\bsing[ -]?along\b",
-            r"\bmusic\b|\bsing[ -]?along\b",
-            "Music",
-        ),
-        (r"\bplaygroups?\b", r"\bplaygroups?\b", "Playgroup"),
-        (r"\bplaytimes?\b", r"\bplaytimes?\b", "Playtime"),
-        (
-            r"\b(?:crafts?|crafting|crafternoon)\b",
-            r"\b(?:crafts?|crafting|crafternoon)\b",
-            "Crafts",
-        ),
-        (r"\bAAC\b", r"\bAAC\b", "AAC"),
-    )
-    for source_pattern, title_pattern, label in activity_rules:
-        if has_positive_claim(source_pattern, searchable) and not re.search(
-            title_pattern, event.title, re.IGNORECASE
-        ):
-            topic_chips.append(("topic", label))
-    conditional_location = bool(event_location_note(event))
-    logistics_chips, take_home_craft = _logistics_chip_specs(
-        event, searchable, conditional_location=conditional_location
-    )
-    if take_home_craft:
-        topic_chips = [chip for chip in topic_chips if chip != ("topic", "Crafts")]
-
-    # Append action chips in display order because the final list is capped.
-    if availability := stated_availability(event):
-        action_chips.append(("action", availability))
-    registration_required = re.search(
-        r"\b(?:advance\s+)?registration\s+(?:is\s+)?required\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    registration_not_required = re.search(
-        r"\b(?:no registration|registration (?:is )?not required)\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    registration_qualified = re.search(
-        r"\bregistration\s+(?:is\s+)?required\s+for\s+(?:adults?|caregivers?)\s+only\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    if (
-        registration_required
-        and not registration_not_required
-        and not registration_qualified
-    ):
-        action_chips.append(("action", "Registration required"))
-    weather_risk = re.search(
-        r"\bweather permitting\b|\bweather\b[^.]{0,60}\b(?:cancel|postpone|"
-        r"reschedul)",
-        searchable,
-        re.IGNORECASE,
-    )
-    weather_conditions = re.search(
-        r"\b(?:unfavorable|inclement) weather\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    weather_negated = re.search(
-        r"\bwill not be cancel(?:l)?ed (?:for|due to|because of) (?:the )?weather\b|"
-        r"\b(?:does|do) not cancel (?:for|due to|because of) (?:the )?weather\b|"
-        r"\bweather[^.]{0,35}\bwill not cancel\b|"
-        r"\bregardless of (?:the )?weather\b",
-        searchable,
-        re.IGNORECASE,
-    )
-    if not weather_negated and (
-        weather_risk or (weather_conditions and not conditional_location)
-    ):
-        action_chips.append(("action", "Weather dependent"))
-    if re.search(r"\bwhile supplies last\b", searchable, re.IGNORECASE):
-        action_chips.append(("action", "Limited supplies"))
-
-    if has_positive_claim(r"\b(?:drop[ -]?ins?|walk[ -]?ins? welcome)\b", searchable):
-        logistics_chips.append(("logistics", "Drop-in"))
-    if re.search(
-        r"\b(?:materials?|supplies) (?:are |will be )?provided\b",
-        searchable,
-        re.IGNORECASE,
-    ) and not re.search(
-        r"\b(?:materials?|supplies) (?:are |will be )?not provided\b|"
-        r"\bno (?:materials?|supplies) (?:are |will be )?provided\b",
-        searchable,
-        re.IGNORECASE,
-    ):
-        logistics_chips.append(("logistics", "Materials provided"))
-    if has_positive_claim(
-        r"\b(?:caregiver|parent|adult) (?:participation|participates?|joins?)\b|"
-        r"\bwith (?:a |their )?(?:caregiver|parent|adult)\b",
-        searchable,
-    ):
-        logistics_chips.append(("logistics", "Caregiver participation"))
-    if has_positive_claim(r"\bsensory[ -]friendly\b", searchable):
-        logistics_chips.append(("logistics", "Sensory-friendly"))
-    if has_positive_claim(
-        r"\bASL (?:interpretation|interpreter|interpreted)\b", searchable
-    ):
-        logistics_chips.append(("logistics", "ASL interpreted"))
-    if has_positive_claim(
-        r"\bbilingual\b|\b(?:English|Spanish)\s*(?:and|/)\s*(?:English|Spanish)\b",
-        searchable,
-    ):
-        logistics_chips.append(("logistics", "Bilingual"))
-
-    return tuple((action_chips + logistics_chips + topic_chips)[:MAX_EVENT_CHIPS])
-
-
-def _event_chips_html(event: Event) -> str:
-    colors = {
-        "topic": "#1c6984",
-        "logistics": "#477a00",
-        "action": "#cf102d",
-    }
-    chips = "".join(
-        '<span style="display:inline-block;margin:4px 5px 0 0;padding:4px 7px;'
-        f"border-radius:5px;background:{colors[kind]};color:#ffffff;"
-        'font-size:12px;font-weight:800">'
-        f"{html.escape(label)}</span>"
-        for kind, label in event_chip_specs(event)
-    )
-    return (
-        f'<div class="event-highlights" style="margin:8px 0 0">{chips}</div>'
-        if chips
-        else ""
-    )
-
-
-def event_age_categories(event: Event) -> tuple[str, ...]:
-    """Return every published age category in stable display order."""
-
-    return tuple(
-        sorted(
-            dict.fromkeys(event.age_categories),
-            key=lambda category: AGE_CATEGORY_ORDER.get(
-                category, len(AGE_CATEGORY_ORDER)
+                '<span style="display:inline-block;padding:4px 0;font-size:13px;'
+                f"line-height:18px;font-weight:bold;color:{_OFF};"
+                f'white-space:nowrap">{text}</span>'
             ),
+            text_width(text, 13, bold=True),
         )
-    )
-
-
-def _event_audience_html(event: Event) -> str:
-    categories = event_age_categories(event)
-    if not categories:
-        return ""
-    audience = f" {MIDDLE_DOT} ".join(html.escape(category) for category in categories)
+    if event.closed or not event.calendar_url:
+        return "", 0
+    text = "+ Calendar"
     return (
-        '<div class="event-audience" style="margin:10px 0 0;color:#5f6368;'
-        'font-size:14px;line-height:145%"><strong>Library age listing:</strong> '
-        f"{audience}</div>"
-    )
-
-
-def _button(label: str, url: str) -> str:
-    return (
-        '<table class="email-button" role="presentation" border="0" '
-        'cellpadding="0" cellspacing="0" '
-        'style="border-collapse:separate;margin:12px 0 0">'
-        '<tr><td class="email-button-cell" bgcolor="#1967d2" '
-        'style="padding:13px 16px;'
-        'border:1px solid #1967d2;border-radius:8px;background:#1967d2">'
-        f'<a class="email-button-link" href="{html.escape(url, quote=True)}" '
-        'style="display:block;'
-        "color:#ffffff;font-weight:700;text-decoration:none;font-size:15px;"
-        f'line-height:140%">{html.escape(label)}</a></td></tr></table>'
-    )
-
-
-def _branch_calendar_links_html(branches: Sequence[Branch]) -> str:
-    """Render branch calendars as an email-safe two-column link grid."""
-
-    rows: list[str] = []
-    for index in range(0, len(branches), 2):
-        cells: list[str] = []
-        for branch in branches[index : index + 2]:
-            label = branch.name.replace(" Library", "")
-            cells.append(
-                '<td class="branch-calendar-cell" width="50%" valign="top" '
-                'style="width:50%;padding:4px">'
-                f'<a class="branch-calendar-link" '
-                f'href="{html.escape(branch.calendar_url, quote=True)}" '
-                'style="display:block;padding:10px;border:1px solid #c4c7c5;'
-                "border-radius:8px;color:#174ea6;font-size:14px;font-weight:700;"
-                'line-height:145%;text-align:center;text-decoration:none">'
-                f"{html.escape(label)}</a></td>"
-            )
-        if len(cells) == 1:
-            cells.append(
-                '<td class="branch-calendar-empty" width="50%" '
-                'style="width:50%;padding:4px">&nbsp;</td>'
-            )
-        rows.append(f"<tr>{''.join(cells)}</tr>")
-    return (
-        '<table class="branch-calendar-table" role="presentation" width="100%" '
-        'border="0" cellpadding="0" cellspacing="0" '
-        'style="width:100%;margin:8px 0 0;border-collapse:collapse">'
-        f"{''.join(rows)}</table>"
-    )
-
-
-def _format_week_range(start: date, end: date) -> str:
-    if start.month == end.month:
-        return f"{start:%B} {start.day}{EN_DASH}{end.day}, {end.year}"
-    return f"{start:%B} {start.day}{EN_DASH}{end:%B} {end.day}, {end.year}"
-
-
-def subject_week_range(start: date, end: date) -> str:
-    if start.month == end.month:
-        return f"{start:%b} {start.day}{EN_DASH}{end.day}"
-    return f"{start:%b} {start.day}{EN_DASH}{end:%b} {end.day}"
-
-
-def _calendar_placeholder_note(
-    fallback_link_count: int,
-    event_count: int,
-    duration_minutes: int,
-) -> str:
-    """Return one precise note for Google links that need placeholder end times."""
-
-    if not fallback_link_count:
-        return ""
-    if fallback_link_count == event_count:
-        opening = "No end time was found in the fetched data for these events"
-    else:
-        opening = "No end time was found in the fetched data for some events"
-    return (
-        f"{opening}. Their Google Calendar links use a {duration_minutes}-minute "
-        "fallback duration; check the listing before saving."
-    )
-
-
-def _email_omission_note(omitted_count: int) -> str:
-    """Disclose email-only omissions identically in either body format."""
-
-    return (
-        f"To stay within the email size limit, {omitted_count} matched "
-        f"activit{'y was' if omitted_count == 1 else 'ies were'} omitted. "
-        "Check the official branch calendars for more events."
-    )
-
-
-def render_event_card(
-    card: DigestCard,
-    *,
-    duration_minutes: int,
-    compact: bool = False,
-) -> str:
-    event = card.event
-    event_url = html.escape(event_details_url(event), quote=True)
-    display_title = bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH)
-    calendar_url = google_calendar_url(event, duration_minutes, compact=compact)
-    location_html = _event_location_html(event)
-    if card.travel:
-        location_html += (
-            f'<div style="font-weight:400">{html.escape(card.travel)}</div>'
-        )
-    if compact:
-        calendar_link = (
-            '<div class="compact-calendar-link" style="margin:8px 0 0;'
-            'font-size:14px;font-weight:700;line-height:145%">'
-            f'<a href="{html.escape(calendar_url, quote=True)}" '
-            'style="display:inline-block;padding:5px 0;color:#1967d2;'
-            'text-decoration:underline">Add to Google Calendar</a></div>'
-            if calendar_url
-            else ""
-        )
-        return f"""
-    <table class="event-card-shell compact-event-card" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse">
-    <tr><td bgcolor="#ffffff" style="padding:14px 18px 15px;background:#ffffff;border:1px solid #e3e7ee;border-radius:12px;overflow-wrap:anywhere;word-break:break-word">
-      <h3 class="event-title" style="margin:0 0 5px;color:#202124;font-size:19px;line-height:130%"><span aria-hidden="true">{icon_for(event)}</span> <a href="{event_url}" style="color:#174ea6;text-decoration:underline">{html.escape(display_title)}</a></h3>
-      <div class="event-meta" style="font-size:14px;font-weight:700;color:#202124;line-height:145%">
-        <div class="event-time">{_card_time(event)}</div>
-        <div class="event-location" style="margin:2px 0 0">{location_html}</div>
-      </div>
-      {_event_audience_html(event)}
-      {_event_chips_html(event)}
-      {calendar_link}
-    </td></tr><tr><td height="10" style="height:10px;font-size:1px;line-height:10px">&nbsp;</td></tr>
-    </table>
-    """
-    event_image = ""
-    if card.image:
-        src, image_layout = card.image
-        hero = image_layout == "hero"
-        layout = "hero" if hero else "poster"
-        width = EMAIL_CONTENT_WIDTH if hero else EMAIL_POSTER_IMAGE_WIDTH
-        alignment = "" if hero else ' align="center"'
-        max_width = "100%" if hero else f"{width}px"
-        margin = "0" if hero else "0 auto"
-        event_image = (
-            f'<tr><td class="event-{layout}-image-cell" colspan="2" '
-            'style="padding:0;background:#ffffff;text-align:center">'
-            f'<a href="{event_url}" style="display:block;width:100%;'
-            'text-decoration:none">'
-            f'<img width="{width}"{alignment} '
-            f'src="{html.escape(src, quote=True)}" '
-            'alt="View official event details for '
-            f'{html.escape(display_title, quote=True)}" '
-            f'style="display:block;width:100%;max-width:{max_width};'
-            f'height:auto;margin:{margin};border:0">'
-            "</a></td></tr>"
-        )
-    shortened_note = ""
-    if card.truncated:
-        shortened_note = (
-            f'<p style="margin:8px 0 0;color:#5f6368;font-size:13px;line-height:150%">'
-            f'Description excerpt. <a href="{event_url}" '
-            'style="color:#174ea6">Read the full listing</a>.</p>'
-        )
-    body = f"""
-      <tr>
-      <td class="event-body-cell" colspan="2" style="padding:16px 20px 18px;border-top:1px solid #eef1f5;overflow-wrap:anywhere;word-break:break-word">
-        <div>{render_description(card.excerpt)}</div>
-        {shortened_note}
-        {_button("Add to Google Calendar", calendar_url) if calendar_url else ""}
-      </td>
-      </tr>"""
-    return f"""
-    <table class="event-card-shell" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse">
-    <tr><td style="padding:0 0 12px">
-      <table class="event-card-table" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="width:100%;border-collapse:separate;border-spacing:0;background:#ffffff;border:1px solid #e3e7ee;border-radius:14px;overflow:hidden">
-      <tr>
-      <td class="event-heading-cell" colspan="2" valign="top" style="padding:16px 20px 14px;overflow-wrap:anywhere;word-break:break-word">
-        <h3 class="event-title" style="margin:0 0 6px;color:#202124;font-size:22px;line-height:125%"><span aria-hidden="true">{icon_for(event)}</span> <a href="{event_url}" style="color:#174ea6;text-decoration:underline;text-decoration-color:#a8c7fa;text-underline-offset:3px">{html.escape(display_title)}</a></h3>
-        <div class="event-meta" style="font-size:16px;font-weight:700;color:#202124;line-height:145%">
-          <div class="event-time">{_card_time(event)}</div>
-          <div class="event-location" style="margin:2px 0 0">{location_html}</div>
-        </div>
-        {_event_audience_html(event)}
-        {_event_chips_html(event)}
-      </td>
-      </tr>
-      {event_image}
-      {body}
-      </table>
-    </td></tr>
-    </table>
-    """
-
-
-def render_html(  # noqa: C901
-    cards: Sequence[DigestCard],
-    *,
-    child_name: str,
-    birth_date: date,
-    week_start: date,
-    week_end: date,
-    branches: Sequence[Branch],
-    duration_minutes: int,
-    show_source_note: bool,
-    full_event_ids: frozenset[str],
-    email_omitted_count: int = 0,
-    rendered_cards: Mapping[tuple[str, bool], str],
-    calendar_link_ids: frozenset[str],
-) -> str:
-    day_sections: list[str] = []
-    for event_date, day_items in groupby(cards, key=lambda card: card.event.event_date):
-        day_cards = "".join(
-            rendered_cards[(identity, identity not in full_event_ids)]
-            for identity in (event_identity(card.event) for card in day_items)
-        )
-        day_sections.append(
-            f"""
-            <table class="event-day-heading" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse">
-              <tr><td style="padding:0 4px 10px"><h2 class="event-day-title" style="margin:0;color:#174ea6;font-size:20px;font-weight:800;line-height:130%">{event_date:%A, %B} {event_date.day}</h2></td></tr>
-            </table>
-            {day_cards}
-            <table class="event-day-spacer" role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" style="width:100%;border-collapse:collapse">
-              <tr><td height="12" style="height:12px;font-size:1px;line-height:12px">&nbsp;</td></tr>
-            </table>
-            """
-        )
-
-    events = [card.event for card in cards]
-    event_branch_count = len({event.branch.code for event in events})
-    library_noun = "library" if event_branch_count == 1 else "libraries"
-    if day_sections:
-        body = "".join(day_sections)
-        activity_noun = "activity" if len(events) == 1 else "activities"
-        branch_preposition = "at" if event_branch_count == 1 else "across"
-        intro = (
-            f"{len(events)} {activity_noun} selected for {child_name} "
-            f"{branch_preposition} {event_branch_count} {library_noun}."
-        )
-        if len(full_event_ids) < len(events):
-            intro += " Some entries use shorter cards to fit this email."
-            if not email_omitted_count:
-                intro += " Every matched event is included."
-    else:
-        intro = (
-            f"This digest has no matching events for {child_name}, "
-            f"age {format_age(birth_date, week_start)}, for the dates above."
-        )
-        body = ""
-
-    body_row = (
-        f'<tr><td class="email-content" style="padding:22px 0">{body}</td></tr>'
-        if body
-        else ""
-    )
-    branch_links = _branch_calendar_links_html(branches)
-    travel_note = (
-        '<p style="margin:8px 0 0">Estimates from home exclude live traffic. '
-        '© <a href="https://openrouteservice.org/">openrouteservice.org</a> by HeiGIT | '
-        'Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></p>'
-        if any(card.travel for card in cards)
-        else ""
-    )
-    source_note_parts: list[str] = []
-    if show_source_note:
-        source_note_parts.append(
-            f'<p style="margin:8px 0 0;color:#b3261e">{html.escape(_SOURCE_NOTE)}</p>'
-        )
-    if email_omitted_count:
-        source_note_parts.append(
-            '<p style="margin:8px 0 0;color:#5f6368">'
-            f"{_email_omission_note(email_omitted_count)}</p>"
-        )
-    source_note = "".join(source_note_parts)
-    fallback_link_count = sum(
-        event.end_at is None and event_identity(event) in calendar_link_ids
-        for event in events
-    )
-    calendar_note_text = _calendar_placeholder_note(
-        fallback_link_count, len(events), duration_minutes
-    )
-    calendar_note = ""
-    if calendar_note_text:
-        calendar_note = (
-            '<p style="margin:8px 0 0;color:#5f6368">'
-            f"{html.escape(calendar_note_text)}</p>"
-        )
-    if events:
-        first_event_date = events[0].event_date
-        last_event_date = events[-1].event_date
-        event_day_range = f"{first_event_date:%A}"
-        if first_event_date != last_event_date:
-            event_day_range += f"{EN_DASH}{last_event_date:%A}"
-        preheader_features = []
-        if any(
-            card.image and event_identity(card.event) in full_event_ids
-            for card in cards
-        ):
-            preheader_features.append("photos")
-        if any(event.age_categories for event in events):
-            preheader_features.append("age notes")
-        if any(event_directions_url(event) for event in events):
-            preheader_features.append("directions")
-        if any(event_identity(event) in calendar_link_ids for event in events):
-            preheader_features.append("calendar links")
-        if len(preheader_features) <= 2:
-            feature_summary = " and ".join(preheader_features)
-        else:
-            feature_summary = (
-                ", ".join(preheader_features[:-1]) + f", and {preheader_features[-1]}"
-            )
-        feature_suffix = f", with {feature_summary}" if feature_summary else ""
-        preheader = f"{event_day_range} from {event_branch_count} {library_noun}{feature_suffix}."
-    else:
-        preheader = (
-            "No matching entries in this digest. The official branch calendars "
-            "can help you check for other events."
-        )
-
-    return f"""<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"><title>Library fun for {html.escape(child_name)}</title>
-<style>
-html,body {{color-scheme:only light}}
-@media only screen and (max-width:620px) {{
-  .email-shell {{padding:12px 8px!important}}
-  .email-header {{padding:20px 18px 18px!important}}
-  .email-title {{font-size:27px!important;line-height:120%!important}}
-  .email-content {{padding:18px 0!important}}
-  .email-footer {{padding:16px!important;font-size:14px!important}}
-  .event-day-title {{font-size:19px!important}}
-  .event-hero-image-cell img {{width:100%!important;max-width:100%!important;height:auto!important}}
-  .event-heading-cell {{width:auto!important;max-width:none!important;padding:14px 14px 12px!important}}
-  .event-title {{font-size:20px!important;line-height:125%!important}}
-  .event-meta {{font-size:15px!important;line-height:145%!important}}
-  .event-audience {{margin-top:8px!important;font-size:14px!important}}
-  .event-highlights {{margin-top:6px!important}}
-  .event-highlights span {{padding:5px 7px!important;font-size:13px!important}}
-  .event-body-cell {{padding:15px 16px 17px!important}}
-  .event-description-paragraph,.event-description-list {{font-size:16px!important;line-height:155%!important}}
-  .email-button {{width:100%!important}}
-  .email-button-cell {{padding:14px 16px!important;text-align:center!important}}
-  .email-button-link {{font-size:16px!important;line-height:125%!important}}
-  .compact-calendar-link a {{display:block!important;padding:13px 0!important;font-size:16px!important;line-height:135%!important}}
-  .branch-calendar-link {{padding:13px 10px!important;font-size:15px!important}}
-}}
-@media only screen and (max-width:390px) {{
-  .event-heading-cell {{padding:15px 16px 13px!important}}
-  .branch-calendar-cell {{display:block!important;width:auto!important}}
-  .branch-calendar-empty {{display:none!important}}
-}}
-</style></head>
-<body style="margin:0;padding:0;background:#f3f6fb;font-family:Arial,Helvetica,sans-serif;color:#202124">
-  <div style="display:none!important;font-size:1px;line-height:1px;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all">{html.escape(preheader)}&zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;</div>
-  <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0" bgcolor="#f3f6fb" style="width:100%;border-collapse:collapse;background:#f3f6fb"><tr><td class="email-shell" align="center" style="padding:20px 10px">
-    <table class="email-container" role="presentation" width="{EMAIL_CONTENT_WIDTH}" border="0" cellpadding="0" cellspacing="0" style="width:100%;max-width:{EMAIL_CONTENT_WIDTH}px;border-collapse:collapse">
-      <tr><td class="email-header" style="padding:24px 24px 20px;background:#174ea6;border-radius:16px 16px 0 0;color:#ffffff">
-        <div style="font-size:13px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;opacity:.85">{_format_week_range(week_start, week_end)}</div>
-        <h1 class="email-title" style="margin:8px 0 8px;font-size:30px;line-height:120%"><span aria-hidden="true">&#128218;</span> Library fun for {html.escape(child_name)}</h1>
-        <p style="margin:0;font-size:16px;line-height:150%">{html.escape(intro)}</p>
-      </td></tr>
-      {body_row}
-      <tr><td class="email-footer" style="padding:18px 20px;background:#ffffff;border-radius:12px;color:#5f6368;font-size:13px;line-height:155%">
-        {source_note}
-        <strong style="color:#3c4043">Official branch calendars:</strong> {branch_links}
-        <p style="margin:8px 0 0">{html.escape(_ELIGIBILITY_DISCLAIMER)}</p>
-        {calendar_note}
-        {travel_note}
-      </td></tr>
-    </table>
-  </td></tr></table>
-</body>
-</html>"""
-
-
-def render_plain_text(
-    cards: Sequence[DigestCard],
-    *,
-    child_name: str,
-    birth_date: date,
-    week_start: date,
-    week_end: date,
-    branches: Sequence[Branch],
-    duration_minutes: int,
-    show_source_note: bool,
-    email_omitted_count: int = 0,
-) -> str:
-    lines = [
-        f"LIBRARY FUN FOR {child_name.upper()}",
-        _format_week_range(week_start, week_end),
-        "",
         (
-            f"Selected using local age rules for {child_name}; "
-            f"age at the start of this week: {format_age(birth_date, week_start)}."
+            f'<a href="{_esc(event.calendar_url)}" style="display:inline-block;'
+            "background:#ffffff;border:1px solid #b9c8e6;border-radius:16px;"
+            "padding:6px 11px;font-size:13px;line-height:18px;font-weight:bold;"
+            f'color:{_LINK};text-decoration:none;white-space:nowrap">{text}</a>'
         ),
-        "",
-    ]
-    if not cards:
-        lines.extend(
-            [
-                "No events matched the fetched data and current settings for this week.",
-                "",
-            ]
-        )
-    fallback_link_count = 0
-    for event_date, day_items in groupby(cards, key=lambda card: card.event.event_date):
-        lines.extend([f"{event_date:%A, %B} {event_date.day}".upper(), ""])
-        for card in day_items:
-            event = card.event
-            chip_labels = [label for _kind, label in event_chip_specs(event)]
-            age_categories = event_age_categories(event)
-            directions = event_directions_url(event)
-            location_line = event_location_summary(event)
-            if directions:
-                location_line += f": {directions}"
-            lines.extend(
-                [
-                    (
-                        f"{_card_time(event)} | "
-                        f"{bounded_text(event.title, MAX_DISPLAY_TITLE_LENGTH)}"
-                    ),
-                    location_line,
-                    *(
-                        [
-                            (
-                                f"Library age listing: "
-                                f"{(' ' + MIDDLE_DOT + ' ').join(age_categories)}"
-                            )
-                        ]
-                        if age_categories
-                        else []
-                    ),
-                    *([f"Highlights: {', '.join(chip_labels)}"] if chip_labels else []),
-                    "",
-                    " ".join(card.excerpt.text.split()),
-                    "",
-                    *related_link_lines(event),
-                ]
-            )
-            if event.links:
-                lines.append("")
-            if calendar_url := google_calendar_url(event, duration_minutes):
-                lines.append(f"Add to Google Calendar: {calendar_url}")
-                fallback_link_count += event.end_at is None
-            lines.extend([f"Event details: {event_details_url(event)}", ""])
-    if show_source_note:
-        lines.append(_SOURCE_NOTE)
-    if email_omitted_count:
-        lines.extend(["", _email_omission_note(email_omitted_count)])
-    lines.extend(["", "Official branch calendars:"])
-    lines.extend(f"- {branch.name}: {branch.calendar_url}" for branch in branches)
-    calendar_note = _calendar_placeholder_note(
-        fallback_link_count, len(cards), duration_minutes
+        text_width(text, 13, bold=True) + 25,
     )
-    if calendar_note:
-        lines.extend(["", calendar_note])
-    lines.extend(["", _ELIGIBILITY_DISCLAIMER])
+
+
+def _when(event: EmailEvent) -> tuple[str, float]:
+    """Return the time and its calendar button as one line, with its width."""
+
+    pill, pill_width = _pill(event)
+    line = (
+        '<div style="font-size:14px;line-height:34px;white-space:nowrap">'
+        f'<b style="color:{_INK}">{_esc(event.time)}</b>{" &nbsp;" if pill else ""}'
+        f"{pill}</div>"
+    )
+    return line, text_width(event.time, 14, bold=True) + 9 + pill_width
+
+
+def _travel_and_age(event: EmailEvent) -> tuple[str, float]:
+    """Return travel, ages and an exhibit's last day as one line, with its width."""
+
+    parts = []
+    if event.minutes is not None:
+        label = f"{'🚶' if event.walk else '🚗'} {event.minutes} min"
+        style = f' style="color:{_OFF};font-weight:bold"' if event.walk else ""
+        parts.append((f"<span{style}>{label}</span>", label))
+    parts += [(_esc(value), value) for value in (event.ages, event.through) if value]
+    line = "&nbsp;· ".join(
+        f'<span style="white-space:nowrap">{markup}</span>' for markup, _ in parts
+    )
+    text = f"{NBSP}· ".join(text for _, text in parts)
+    return line, text_width(text, 13, bold=event.walk) + 2
+
+
+def _place(event: EmailEvent) -> tuple[str, str]:
+    heart = f"{NBSP}{_HEART}" if event.near and not event.favorite else ""
+    label = _esc(event.place)
+    if event.map_url:
+        label = (
+            f'<a href="{_esc(event.map_url)}" style="color:{_SOFT};'
+            f'text-decoration:underline;display:inline-block;padding:2px 0">{label}</a>'
+        )
+    return (
+        f'<span style="white-space:nowrap">{label}{_esc(heart)}</span>',
+        event.place + heart,
+    )
+
+
+def _notes(event: EmailEvent) -> list[tuple[str, str]]:
+    notes = []
+    if event.next_date:
+        notes.append((f"↪ Next one: {event.next_date}", _SOFT))
+    if event.clash:
+        notes.append((f"⏰ {event.clash}", _PROBLEM))
+    return notes
+
+
+def _body(event: EmailEvent) -> tuple[str, str]:
+    """Return the description as markup and as the text its lines are counted from."""
+
+    if event.same_as:
+        text = f"Same event as {event.same_as}’s"
+        return _row(text, 13, 18, _SOFT), text
+    if not event.text:
+        return "", ""
+    # Three or more sentences read better one to a line.
+    lines = (
+        [f"•{NBSP}{sentence}" for sentence in event.text]
+        if len(event.text) > 2
+        else [" ".join(event.text)]
+    )
+    lines = [re.sub(r" (\S{1,14})$", NBSP + r"\1", line) for line in lines]
+    plain, markup = "\n".join(lines), "<br>".join(_esc(line) for line in lines)
+    if event.cut:
+        plain += f" More{NBSP}›"
+        markup += (
+            f' <a href="{_esc(event.details_url)}" style="color:{_LINK};'
+            'font-weight:bold;text-decoration:none;white-space:nowrap">'
+            "More&nbsp;›</a>"
+        )
+    return (
+        (
+            f'<div style="font-size:14px;line-height:19px;color:{_INK};'
+            f'padding:3px 0 2px">{markup}</div>'
+        ),
+        plain,
+    )
+
+
+def _photo(event: EmailEvent, width: int) -> str:
+    if event.photo is None:
+        return ""
+    return (
+        f'<a href="{_esc(event.details_url)}"><img src="{_esc(event.photo.src)}" '
+        f'width="{width}" alt="" style="display:block;width:{width}px;'
+        'max-width:100%;height:auto;border:0;border-radius:12px"></a>'
+    )
+
+
+def _photo_width(
+    event: EmailEvent, ratio: float, rows_above: int, need: float, body: str
+) -> tuple[int, bool]:
+    """Size the photo so it ends where a line of text ends.
+
+    Returns the width and whether all the text fits beside it; otherwise the rest
+    runs underneath at the card's full width.
+    """
+
+    small = 96 if event.same_as else round(sqrt(21_500 * ratio))
+    large = 150 if event.same_as else min(224, round(sqrt(33_000 * ratio)))
+    top = max(1, int(min(large, _CARD_WIDTH - _GAP - need)))
+    best = (float("inf"), top, True)
+    for width in range(min(small, top), top + 1, 2):
+        height = round(width / ratio)
+        lines = line_count(body, _CARD_WIDTH - width - _GAP, 14) if body else 0
+        beside = rows_above + lines * 19 + 5
+        fits = beside <= height + 12
+        if fits:
+            cost = float(abs(height - beside))
+        else:
+            level = max(0, ceil((height + 3 - rows_above) / 19))
+            cost = abs(rows_above + 3 + level * 19 - height)
+            # One stray line under the photo reads as a mistake.
+            cost += 12 if lines - level < 2 else 0
+        cost -= (width - small) * 0.09
+        if cost < best[0]:
+            best = (cost, width, fits)
+    return best[1], best[2]
+
+
+def _event_html(event: EmailEvent, *, first: bool) -> str:
+    title, stray = _title_html(event)
+    when, when_width = _when(event)
+    facts, facts_width = _travel_and_age(event)
+    place, place_text = _place(event)
+    notes = _notes(event)
+    body, body_text = _body(event)
+    head = f'{title}<div style="line-height:22px">{stray}</div>' if stray else title
+    beside = (
+        when
+        + (_row(facts, 13, 18, _SOFT) if facts else "")
+        + _row(place, 13, 18, _SOFT)
+        + "".join(_row(_esc(text), 13, 18, color, bold=True) for text, color in notes)
+    )
+    inner = head + beside + body
+    if event.photo and event.photo.ratio >= _WIDE_PHOTO:
+        photo = _photo(event, _CARD_WIDTH)
+        inner = f'{head}<div style="padding:4px 0 3px">{photo}</div>{beside}{body}'
+    elif event.photo:
+        rows_above = 58 + 18 * (len(notes) + bool(facts))
+        need = 3 + max(
+            when_width,
+            facts_width,
+            text_width(place_text, 13),
+            *(text_width(text, 13, bold=True) for text, _ in notes),
+            *(text_width(word, 14) for word in body_text.split(" ")),
+        )
+        width, fits = _photo_width(
+            event, event.photo.ratio, rows_above, need, body_text
+        )
+        photo = _photo(event, width)
+        if fits:
+            inner = (
+                f'{head}<table {_TABLE} width="100%"><tr><td valign="middle" '
+                f'style="padding-right:{_GAP}px">{beside}{body}</td>'
+                f'<td width="{width}" valign="middle" style="width:{width}px;'
+                f'padding-top:3px">{photo}</td></tr></table>'
+            )
+        else:
+            inner = (
+                f'{head}<table {_TABLE} align="right" width="{width}" '
+                f'style="width:{width}px;float:right;margin:4px 0 0 {_GAP}px">'
+                f"<tr><td>{photo}</td></tr></table>{beside}{body}"
+            )
+    rule = "" if first else "border-top:2px dotted #a396bd"
+    return (
+        f'<table {_TABLE} width="100%" style="{rule}"><tr><td valign="top" '
+        f'style="padding:7px 0 8px">{inner}</td></tr></table>'
+    )
+
+
+def _day_html(
+    day: date, events: Sequence[EmailEvent], heading: DayHeading | None
+) -> str:
+    heading = heading or DayHeading()
+    color = _WEEKDAY_COLORS[day.weekday()]
+    weekend = " 🎈" if day.weekday() >= 5 else ""
+    off = f" &nbsp;{_chip(f'🏡 {heading.off}', _OFF)}" if heading.off else ""
+    cards = "".join(
+        _event_html(event, first=index == 0) for index, event in enumerate(events)
+    )
+    return (
+        f'<table {_TABLE} width="100%" bgcolor="{color}" style="background:{color};'
+        'border-radius:16px;margin-top:8px"><tr><td style="padding:7px 12px 5px">'
+        f'<table {_TABLE} width="100%"><tr><td style="font-size:17px;line-height:22px;'
+        f'font-weight:bold;color:{_INK}">{day:%A} {day.day}{weekend}{off}</td>'
+        '<td align="right" style="font-size:14px;line-height:22px;white-space:nowrap;'
+        f'color:{_SOFT}">{_esc(heading.weather)}</td></tr></table>'
+        f"{cards}</td></tr></table>"
+    )
+
+
+def _favorite_html(event: EmailEvent) -> str:
+    done = _row("✓ On calendar", 13, 18, _OFF, bold=True) if event.on_calendar else ""
+    photo = (
+        '<td width="112" align="right" valign="middle" style="width:112px;'
+        f'padding:7px 8px">{_photo(event, 104)}</td>'
+        if event.photo
+        else ""
+    )
+    return (
+        f'<table {_TABLE} width="100%" bgcolor="#ffffff" style="background:#ffffff;'
+        f'border:2px solid {_FAVORITE};border-radius:12px;margin:7px 0 5px"><tr>'
+        '<td valign="middle" style="padding:7px 0 7px 10px">'
+        f"{_row(f'{_HEART} Your favorite is this week', 13, 18, _FAVORITE, bold=True)}"
+        f'<a href="{_esc(event.details_url)}" style="display:block;'
+        f'text-decoration:none">{_row(_esc(event.title), 18, 24, _LINK, bold=True)}'
+        f"{_row(f'{event.day:%A} {_esc(event.time)}', 14, 20, _INK, bold=True)}</a>"
+        f"{done}</td>{photo}</tr></table>"
+    )
+
+
+def _heading_html(email: WeeklyEmail) -> str:
+    icons = " ".join(dict.fromkeys(event.icon for event in email.events))
+    span = date_range(email.week_start, email.week_end)
+    summary = (
+        f"{span} · {count_events(email.count)} &nbsp;{icons}" if email.events else span
+    )
+    parts = [
+        _row(f"📚 {_esc(email.title)}", 22, 27, _INK, bold=True),
+        _row(summary, 14, 20, _INK),
+    ]
+    if favorite := _favorite(email):
+        parts.append(_favorite_html(favorite))
+    problems = [
+        text
+        for failed, text in (
+            (email.calendar_failed, "Calendar unavailable, days off not shown"),
+            (email.listings_failed, "Some library listings couldn’t be read"),
+        )
+        if failed
+    ]
+    parts += [_row(f"⚠️ {text}", 14, 21, _PROBLEM, bold=True) for text in problems]
+    parts += [
+        _row(f"🏡 {_esc(text)}", 14, 21, _OFF, bold=True) for text in email.days_off
+    ]
+    if email.next_weekend:
+        text = f"🎈 Next weekend event: {email.next_weekend}"
+        parts.append(_row(text, 14, 21, _SOFT, bold=True))
+    return (
+        f'<table {_TABLE} width="100%" bgcolor="#e4dbfa" style="background:#e4dbfa;'
+        f'border-radius:16px"><tr><td style="padding:10px 12px">{"".join(parts)}'
+        "</td></tr></table>"
+    )
+
+
+def _coming_html(event: ComingEvent) -> str:
+    chip = f"&nbsp; {_chip(f'{_HEART} Favorite', _FAVORITE)}" if event.favorite else ""
+    near = f"&nbsp;{_HEART}" if event.near and not event.favorite else ""
+    return (
+        '<tr><td width="24" valign="top" style="width:24px;font-size:15px;'
+        f'line-height:19px;padding:4px 0">{event.icon}</td><td valign="top" '
+        f'style="font-size:13px;line-height:18px;color:{_SOFT};padding:4px 0">'
+        f'<a href="{_esc(event.details_url)}" style="display:block;color:{_SOFT};'
+        f'text-decoration:none">{_row(_esc(event.title) + chip, 14, 19, _LINK, bold=True)}'
+        f'<b style="color:{_INK}">{_esc(event.when)}</b> · {_esc(event.place)}{near}'
+        "</a></td></tr>"
+    )
+
+
+def _section_html(title: str, inner: str) -> str:
+    return (
+        f'<table {_TABLE} width="100%" bgcolor="{_LATER}" style="background:{_LATER};'
+        'border-radius:16px;margin-top:8px"><tr><td style="padding:9px 12px 10px">'
+        f'<div style="font-size:17px;line-height:22px;font-weight:bold;color:{_INK};'
+        f'padding-bottom:3px">{title}</div>{inner}</td></tr></table>'
+    )
+
+
+def _next_week_html(email: WeeklyEmail) -> str:
+    rows = [(event.day, 1, _coming_html(event)) for event in email.next_week]
+    for day, off, events in email.next_week_off:
+        heading = (
+            '<tr><td colspan="2" style="font-size:14px;line-height:22px;'
+            f'font-weight:bold;color:{_INK};padding:5px 0 1px">{day:%A}, '
+            f"{short_date(day)} &nbsp;{_chip(f'🏡 {off}', _OFF)}</td></tr>"
+        )
+        rows.append((day, 0, heading + "".join(_coming_html(e) for e in events)))
+    listed = "".join(markup for _, _, markup in sorted(rows, key=lambda row: row[:2]))
+    inner = f'<table {_TABLE} width="100%">{listed}</table>' if listed else ""
+    if count := email.next_week_regulars:
+        text = f"{count} weekday regular{'' if count == 1 else 's'}, in next Sunday’s email"
+        inner += (
+            f'<div style="font-size:13px;line-height:20px;color:{_SOFT};'
+            f'padding-top:3px">{"Plus " if listed else ""}{text}</div>'
+        )
+    if not inner:
+        return ""
+    start = email.week_end + timedelta(days=1)
+    span = date_range(start, start + timedelta(days=6))
+    return _section_html(
+        f'Next week <span style="font-size:14px;font-weight:normal;color:{_SOFT}">'
+        f"{span}</span>",
+        inner,
+    )
+
+
+def render_html(email: WeeklyEmail) -> str:
+    days = "".join(
+        _day_html(day, tuple(events), email.days.get(day))
+        for day, events in groupby(email.events, key=lambda event: event.day)
+    )
+    if not days:
+        days = (
+            '<div style="padding:18px 12px 6px;font-size:16px;line-height:23px;'
+            f'text-align:center;color:{_INK}"><div style="font-size:44px;'
+            f'line-height:52px">🧸💤</div>No library events match {_esc(email.name)} '
+            "this week.</div>"
+        )
+    later = "".join(_coming_html(event) for event in email.later)
+    later = (
+        _section_html("Later", f'<table {_TABLE} width="100%">{later}</table>')
+        if later
+        else ""
+    )
+    links = (
+        ("https://openrouteservice.org/", "openrouteservice.org"),
+        ("https://heigit.org/", "HeiGIT"),
+        ("https://www.openstreetmap.org/copyright", "OpenStreetMap"),
+    )
+    service, maker, map_data = (
+        f'<a href="{url}" style="color:{_SOFT}">{label}</a>' for url, label in links
+    )
+    credit = f"© {service} by {maker} · © {map_data}" if email.credit_routes else ""
+    # The filler keeps the first card's words out of the inbox line.
+    preheader = (
+        '<div style="display:none;max-height:0;overflow:hidden">'
+        f"{_esc(email.preheader)}{'&#847;&zwnj;&nbsp;' * 60}</div>"
+    )
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="color-scheme" content="light only">'
+        '<meta name="supported-color-schemes" content="light">'
+        f"<title>{_esc(email.title)}</title></head>"
+        '<body style="margin:0;padding:0;background:#ffffff;'
+        f'font-family:Roboto,Arial,sans-serif;color:{_INK}">{preheader}'
+        f'<table {_TABLE} width="100%" bgcolor="#ffffff"><tr><td align="center">'
+        f'<table {_TABLE} width="100%" style="max-width:600px;text-align:left"><tr>'
+        f'<td style="padding:8px 10px 0">{_heading_html(email)}{days}'
+        f"{_next_week_html(email)}{later}"
+        '<div style="padding:12px 2px 20px;font-size:12px;line-height:18px;'
+        f'color:{_SOFT}">{credit}</div></td></tr></table></td></tr></table>'
+        "</body></html>"
+    )
+
+
+def render_plain_text(email: WeeklyEmail) -> str:
+    """Give a client without HTML the same dates and links in short."""
+
+    lines = [
+        email.title,
+        f"{date_range(email.week_start, email.week_end)}, {count_events(email.count)}",
+    ]
+    if email.listings_failed:
+        lines.append("Some library listings couldn’t be read")
+    if email.calendar_failed:
+        lines.append("Calendar unavailable, days off not shown")
+    lines += email.days_off
+    for day, events in groupby(email.events, key=lambda event: event.day):
+        lines += ["", f"{day:%A} {day.day}"]
+        for event in events:
+            facts = (event.status, event.time, event.title, event.place, event.ages)
+            lines.append(f"- {', '.join(fact for fact in facts if fact)}")
+            lines.append(f"  {event.details_url}")
+    upcoming = [*email.next_week]
+    for _day, _off, coming in email.next_week_off:
+        upcoming += coming
+    upcoming = sorted(upcoming, key=lambda event: event.day) + list(email.later)
+    if upcoming:
+        lines += ["", "Coming up"]
+        lines += [
+            f"- {short_date(e.day)}, {e.title}, {e.place}: {e.details_url}"
+            for e in upcoming
+        ]
     return "\n".join(lines)

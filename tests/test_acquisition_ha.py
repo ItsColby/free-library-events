@@ -47,6 +47,7 @@ from custom_components.free_library_events.coordinator import (
     LibraryData,
     LibraryDataCoordinator,
     coverage_warnings,
+    listing_is_healthy,
     source_expansion_details,
     source_keys_for_window,
     supplemental_coverage,
@@ -56,6 +57,7 @@ from custom_components.free_library_events.diagnostics import (
     async_get_config_entry_diagnostics,
 )
 from custom_components.free_library_events.model import BRANCHES, Branch, Event
+from custom_components.free_library_events.programs import ProgramNotices
 from custom_components.free_library_events.sensor import _build_status_projection
 from tests.support import (
     PROFILE_INPUT,
@@ -711,6 +713,8 @@ async def test_type_expansion_evidence_is_bounded_in_state_and_complete_in_diagn
         True,
         date(2025, 11, 7),
         "Recommended",
+        0,
+        ProgramNotices(),
         datetime(2026, 7, 18, tzinfo=LOCAL_TIME_ZONE),
     )
     source_statuses.clear()
@@ -735,6 +739,8 @@ async def test_type_expansion_evidence_is_bounded_in_state_and_complete_in_diagn
         True,
         date(2025, 11, 7),
         "Recommended",
+        0,
+        ProgramNotices(),
         datetime(2026, 7, 18, tzinfo=LOCAL_TIME_ZONE),
     )
     assert equivalent == projection
@@ -977,7 +983,7 @@ async def test_later_events_are_expanded_daily_without_touching_week_coverage(
         hass, (BRANCHES["CEN"],), date(1990, 1, 1)
     )
     coordinator._client.async_fetch_feed.return_value = capped
-    titles, calls, statuses = [], [], []
+    titles, calls, statuses, healthy = [], [], [], []
     for day, result in (
         (18, later),
         (18, later),
@@ -997,11 +1003,38 @@ async def test_later_events_are_expanded_daily_without_touching_week_coverage(
         titles.append([item.title for item in data.events])
         calls.append(expand.await_count)
         statuses.append(data.source_statuses["CEN:Adult"])
+        healthy.append(listing_is_healthy(data))
 
     # A second refresh the same day reuses the rows; a failed day keeps them once.
     assert titles == [["base", "later"]] * 4 + [["base"]]
     assert calls == [1, 1, 2, 2, 3]
     assert statuses == [capped] * 5
+    # Without the later rows, a program could look stopped.
+    assert healthy == [True] * 4 + [False]
+
+
+async def test_daily_expansion_fills_missing_sources_before_reusing_covered_ones(
+    hass: HomeAssistant,
+) -> None:
+    coordinator, expand = _capped_expansion_coordinator(
+        hass, (BRANCHES["CEN"],), date(2025, 7, 1)
+    )
+    feed = BranchFeed((), 10, 10, date(2026, 8, 5), True)
+    expand.return_value = replace(feed, type_shards_queried=1)
+    requests = {f"CEN:{age}": (BRANCHES["CEN"], age) for age in ("Baby", "Toddler")}
+    known = []
+    for day in (18, 19):
+        _, covered = await coordinator._async_later_events(
+            dict.fromkeys(requests, feed),
+            requests,
+            date(2026, 7, day),
+            limit=1,
+            expansion_slots=asyncio.Semaphore(1),
+            deadline=float("inf"),
+        )
+        known.append(covered)
+
+    assert known == [False, True]
 
 
 async def test_carried_later_event_keeps_its_age_beside_a_fresh_copy(
@@ -1024,8 +1057,9 @@ async def test_carried_later_event_keeps_its_age_beside_a_fresh_copy(
     coordinator, _ = _capped_expansion_coordinator(
         hass, (BRANCHES["CEN"],), date(2025, 7, 1)
     )
-    coordinator._later_events = {"CEN:Baby": (today, (carried,))}
-    rows = await coordinator._async_later_events(
+    later = BranchFeed((carried,), 10, 10, date(2026, 9, 1), True)
+    coordinator._later_feeds = {"CEN:Baby": (today, later)}
+    rows, _known = await coordinator._async_later_events(
         {
             "CEN:Baby": BranchFeed((), 10, 10, date(2026, 8, 5), True),
             "CEN:School Age": BranchFeed((fresh,), 10, 10, date(2026, 9, 1), True),

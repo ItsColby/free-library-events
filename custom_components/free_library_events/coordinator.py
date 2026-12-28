@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable, Container, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from types import MappingProxyType
@@ -32,10 +32,11 @@ from .api import (
     source_error_description,
 )
 from .calendar_data import LibraryCalendarItem, build_calendar_items
-from .config import branch_distances
-from .const import CONF_FILTER_MODE, DEFAULT_FILTER_MODE, DOMAIN
+from .config import branch_distances, normalize_options
+from .const import CONF_AGE_LEEWAY, CONF_FILTER_MODE, DOMAIN
 from .digest import image_candidates, select_digest_events
 from .email_images import ImagePreparation, async_prepare_images
+from .email_memory import EmailMemory
 from .model import (
     AGE_CATEGORY_ORDER,
     AGE_CATEGORY_WINDOWS,
@@ -273,7 +274,6 @@ def type_expansion_source_keys(
     coverage_end: date,
     *,
     limit: int = MAX_TYPE_EXPANSIONS_PER_REFRESH,
-    exclude: Container[str] = (),
 ) -> tuple[str, ...]:
     """Select capped sources while covering current ages before nearby windows."""
 
@@ -299,8 +299,7 @@ def type_expansion_source_keys(
             (
                 key
                 for key, feed in statuses.items()
-                if key not in exclude
-                and feed.type_shards_queried == 0
+                if feed.type_shards_queried == 0
                 and feed.parsed_count == feed.source_count
                 and feed.ordered
                 and not feed.covers_through(coverage_end)
@@ -357,6 +356,7 @@ class LibraryData:
     source_statuses: Mapping[str, BranchFeed]
     source_errors: Mapping[str, str]
     fetched_at: datetime
+    later_events_known: bool = True
 
     def __post_init__(self) -> None:
         """Detach and freeze every nested mapping in the normalized snapshot."""
@@ -441,6 +441,21 @@ def coverage_warnings(
     return warnings
 
 
+def listing_is_healthy(data: LibraryData) -> bool:
+    """Return whether every feed was read whole, up to the library's item limit.
+
+    The limit is normal. It hides only later dates, which come within reach in time.
+    """
+
+    return (
+        data.later_events_known
+        and not data.source_errors
+        and all(
+            _feed_failure_reason(feed) is None for feed in data.source_statuses.values()
+        )
+    )
+
+
 def supplemental_coverage(
     data: LibraryData,
     birth_date: date,
@@ -480,6 +495,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         branches: Sequence[Branch],
         birth_date: date,
         update_interval: timedelta,
+        email_memory: EmailMemory,
     ) -> None:
         super().__init__(
             hass,
@@ -490,6 +506,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             always_update=False,
         )
         self._client = client
+        self.email_memory = email_memory
         self.branches = tuple(branches)
         self.birth_date = birth_date
         self.last_attempt: RefreshAttempt | None = None
@@ -499,7 +516,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         self._attempt_listeners: set[Callable[[], None]] = set()
         self._refresh_completion: asyncio.Future[None] | None = None
         self._explicit_refresh = False
-        self._later_events: dict[str, tuple[date, tuple[Event, ...]]] = {}
+        self._later_feeds: dict[str, tuple[date, BranchFeed]] = {}
         self._later_attempts: dict[str, date] = {}
         self.image_preparation: ImagePreparation | None = None
         self._calendar_projection: (
@@ -589,18 +606,26 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
 
         return remove_listener
 
-    def _prepare_monday_images(self, data: LibraryData) -> None:
+    def _prepare_week_images(self, data: LibraryData) -> None:
+        """Fetch the week's photos once, on the eve of the week or its first day."""
+
         today = dt_util.now().date()
         week_start, week_end = digest_week_bounds(today)
         if self.image_preparation and self.image_preparation.week_start != week_start:
             self.image_preparation = None
         entry = self.config_entry
-        if entry is None or today != week_start or self.image_preparation:
+        if (
+            entry is None
+            or week_start - today > timedelta(days=1)
+            or self.image_preparation
+        ):
             return
+        options = normalize_options(entry.options)
         selection = select_digest_events(
             data.events,
             birth_date=self.birth_date,
-            filter_mode=entry.options.get(CONF_FILTER_MODE, DEFAULT_FILTER_MODE),
+            filter_mode=options[CONF_FILTER_MODE],
+            leeway_months=options[CONF_AGE_LEEWAY],
             week_start=week_start,
             week_end=week_end,
         )
@@ -630,7 +655,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             # A forced digest can join a poll while the feeds are in flight.
             # Let that render make the only image request.
             if not self._explicit_refresh:
-                self._prepare_monday_images(data)
+                self._prepare_week_images(data)
             return data
         except asyncio.CancelledError:
             # Core may propagate cancellation without invoking its finish hook.
@@ -740,7 +765,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
                 type_shard_failures=(category,),
             )
 
-        later_events = await self._async_later_events(
+        later_events, later_events_known = await self._async_later_events(
             statuses,
             requests,
             today,
@@ -776,6 +801,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             source_statuses=statuses,
             source_errors=errors,
             fetched_at=completed_at,
+            later_events_known=later_events_known,
         )
 
     async def _async_later_events(
@@ -787,8 +813,10 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         limit: int,
         expansion_slots: asyncio.Semaphore,
         deadline: float,
-    ) -> list[Event]:
+    ) -> tuple[list[Event], bool]:
         """Return events past the cap of feeds that already cover the digest week.
+
+        Also return whether every such feed was looked past, today or yesterday.
 
         Each source is expanded once a day to keep the publisher's load low, and
         its rows stay for one more day while a replacement is pending. They never
@@ -797,19 +825,18 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         """
 
         horizon_end = today + SOURCE_AGE_HORIZON
-        self._later_events = {
-            key: (fetched_on, events)
-            for key, (fetched_on, events) in self._later_events.items()
+        self._later_feeds = {
+            key: (fetched_on, feed)
+            for key, (fetched_on, feed) in self._later_feeds.items()
             if today - fetched_on <= timedelta(days=1)
         }
-        keys = type_expansion_source_keys(
-            statuses,
-            self.birth_date,
-            today,
-            horizon_end,
-            limit=limit,
-            exclude={key for key, day in self._later_attempts.items() if day == today},
+        capped = type_expansion_source_keys(
+            statuses, self.birth_date, today, horizon_end, limit=len(statuses)
         )
+        keys = sorted(
+            (key for key in capped if self._later_attempts.get(key) != today),
+            key=self._later_feeds.__contains__,
+        )[:limit]
         self._later_attempts.update(dict.fromkeys(keys, today))
         results = await asyncio.gather(
             *(
@@ -830,7 +857,7 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             if isinstance(result, BranchFeed) and not result.type_shard_failures:
-                self._later_events[key] = (today, result.events)
+                self._later_feeds[key] = (today, result)
                 refreshed.add(key)
                 continue
             _LOGGER.debug("Unable to look past the cap of %s", source_label(key))
@@ -843,26 +870,32 @@ class LibraryDataCoordinator(DataUpdateCoordinator[LibraryData]):
         fresh.update(
             (event_identity(event), event)
             for key in refreshed
-            for event in self._later_events[key][1]
+            for event in self._later_feeds[key][1].events
         )
         # A row this refresh fetched replaces a carried copy's details, but only the
         # copy says that the event is also listed for its age. A base feed is
         # complete before its last date, so a row missing there was withdrawn.
-        return [
+        later_events = [
             replace(
                 fresh.get(event_identity(event), event),
                 age_categories=event.age_categories,
             )
             if key not in refreshed
             else event
-            for key, (_, events) in self._later_events.items()
+            for key, (_, later) in self._later_feeds.items()
             if (feed := statuses.get(key)) is not None
             and feed.type_shards_queried == 0
             and feed.last_event_date is not None
             and not feed.covers_through(horizon_end)
-            for event in events
+            for event in later.events
             if event.event_date >= feed.last_event_date
         ]
+        known = all(
+            key in self._later_feeds
+            and _feed_failure_reason(self._later_feeds[key][1]) is None
+            for key in capped
+        )
+        return later_events, known
 
     @callback
     def _async_refresh_finished(self) -> None:

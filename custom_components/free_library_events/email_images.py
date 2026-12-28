@@ -17,7 +17,6 @@ from email.utils import parsedate_to_datetime
 from io import BytesIO
 from pathlib import Path
 from stat import S_ISREG
-from typing import Literal
 from uuid import uuid4
 
 import aiohttp
@@ -31,7 +30,7 @@ Image.init()
 
 EMAIL_IMAGE_DIRECTORY = ".free_library_events_email"
 IMAGE_CACHE_TTL_SECONDS = 60 * 60
-MAX_EMBEDDED_IMAGES = 12
+MAX_EMBEDDED_IMAGES = 20
 MAX_IMAGE_BYTES = 3 * 1024 * 1024
 MAX_TOTAL_IMAGE_BYTES = 15 * 1024 * 1024
 MAX_IMAGE_REQUEST_CONCURRENCY = 4
@@ -98,6 +97,16 @@ class ImageDownloadBatch:
     failure_examples: tuple[str, ...]
     fallback_urls: tuple[str, ...] = ()
 
+    @property
+    def ratios(self) -> dict[str, float]:
+        """Return each measured photo's width divided by its height."""
+
+        return {
+            image.source_url: image.width / image.height
+            for image in self.images
+            if image.width and image.height
+        }
+
 
 @dataclass(frozen=True, slots=True)
 class StoredImageBundle:
@@ -106,9 +115,6 @@ class StoredImageBundle:
     source_url_to_cid: dict[str, str]
     paths: tuple[str, ...]
     run_directory: Path | None
-    source_url_to_layout: dict[str, Literal["side", "hero"]] = field(
-        default_factory=dict
-    )
 
 
 class _ImageDownloadError(ValueError):
@@ -141,12 +147,6 @@ def _image_dimensions(content: bytes) -> tuple[int, int] | None:
     except OSError, ValueError, Image.DecompressionBombError:
         return None
     return (width, height) if 0 < width <= 100_000 and 0 < height <= 100_000 else None
-
-
-def _image_layout(image: DownloadedImage) -> Literal["side", "hero"]:
-    if image.width and image.height and image.width / image.height >= 1.35:
-        return "hero"
-    return "side"
 
 
 def _fresh_until(response: aiohttp.ClientResponse, started: float) -> float | None:
@@ -315,14 +315,18 @@ async def async_download_event_images(
     semaphore = asyncio.Semaphore(MAX_IMAGE_REQUEST_CONCURRENCY)
 
     async def download(url: str) -> DownloadedImage:
-        if (
-            prepared
-            and (image := prepared.get(url))
-            and image.fresh_until > time.time()
-        ):
+        image = prepared.get(url) if prepared else None
+        if image and image.fresh_until > time.time():
             return image
         async with semaphore:
-            return await _async_download_one(session, url)
+            try:
+                return await _async_download_one(session, url)
+            except _ImageDownloadError as err:
+                # The publisher refuses some requests at random. An older copy of
+                # the same photo beats a remote one the reader's app may not load.
+                if image and err.allow_remote_fallback:
+                    return image
+                raise
 
     results = await asyncio.gather(
         *(download(url) for url, _title in attempted),
@@ -377,7 +381,6 @@ def store_downloaded_images(
     run_directory = root_directory / f"run-{uuid4().hex}"
     paths: list[str] = []
     source_url_to_cid: dict[str, str] = {}
-    source_url_to_layout: dict[str, Literal["side", "hero"]] = {}
     # Claim a fresh directory before rollback can remove anything. A name
     # collision or failed mkdir must never remove a pre-existing directory.
     run_directory.mkdir(parents=True)
@@ -391,7 +394,6 @@ def store_downloaded_images(
             path.write_bytes(image.content)
             paths.append(str(path))
             source_url_to_cid[image.source_url] = f"cid:{filename}"
-            source_url_to_layout[image.source_url] = _image_layout(image)
     except OSError:
         shutil.rmtree(run_directory, ignore_errors=True)
         raise
@@ -399,7 +401,6 @@ def store_downloaded_images(
         source_url_to_cid,
         tuple(paths),
         run_directory,
-        source_url_to_layout,
     )
 
 

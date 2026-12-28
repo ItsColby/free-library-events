@@ -12,19 +12,27 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.location import distance
 
 from .const import (
+    CONF_AGE_LEEWAY,
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
+    CONF_EXTRA_FAVORITES,
     CONF_FILTER_MODE,
+    CONF_LONGEST_WALK,
     CONF_PUBLISH_WEBCAL,
     CONF_SCAN_INTERVAL,
     CONF_WEBCAL_NAME,
     CONF_WEBCAL_TOKEN,
+    DEFAULT_AGE_LEEWAY,
     DEFAULT_CALENDAR_DURATION,
     DEFAULT_FILTER_MODE,
+    DEFAULT_LONGEST_WALK,
     DEFAULT_SCAN_INTERVAL,
+    MAX_AGE_LEEWAY,
     MAX_CALENDAR_DURATION,
+    MAX_EXTRA_FAVORITES,
+    MAX_LONGEST_WALK,
     MAX_SCAN_INTERVAL,
     MAX_WEBCAL_NAME_LENGTH,
     MIN_CALENDAR_DURATION,
@@ -34,6 +42,7 @@ from .const import (
 from .model import (
     BRANCHES,
     FILTER_MODE_FITS,
+    MAX_EVENT_TITLE_LENGTH,
     Branch,
     normalize_child_name,
     normalize_display_name,
@@ -87,6 +96,15 @@ def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize branch selection, behavior and WebCal settings."""
 
     filter_mode = str(values.get(CONF_FILTER_MODE, DEFAULT_FILTER_MODE))
+    # Recommended now takes in everything the former Broad mode did.
+    if filter_mode == "Broad":
+        filter_mode = "Recommended"
+    age_leeway = _normalize_integer(
+        values.get(CONF_AGE_LEEWAY, DEFAULT_AGE_LEEWAY), "invalid_age_leeway"
+    )
+    longest_walk = _normalize_integer(
+        values.get(CONF_LONGEST_WALK, DEFAULT_LONGEST_WALK), "invalid_longest_walk"
+    )
     calendar_duration = _normalize_integer(
         values.get(CONF_CALENDAR_DURATION, DEFAULT_CALENDAR_DURATION),
         "invalid_calendar_duration",
@@ -110,10 +128,19 @@ def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
         raise ValueError("invalid_calendar_duration")
     if not MIN_SCAN_INTERVAL <= scan_interval <= MAX_SCAN_INTERVAL:
         raise ValueError("invalid_scan_interval")
+    if not 0 <= age_leeway <= MAX_AGE_LEEWAY:
+        raise ValueError("invalid_age_leeway")
+    if not 0 <= longest_walk <= MAX_LONGEST_WALK:
+        raise ValueError("invalid_longest_walk")
 
     options = {
         CONF_BRANCHES: normalize_branches(values),
         CONF_FILTER_MODE: filter_mode,
+        CONF_AGE_LEEWAY: age_leeway,
+        CONF_LONGEST_WALK: longest_walk,
+        CONF_EXTRA_FAVORITES: _normalize_favorites(
+            values.get(CONF_EXTRA_FAVORITES, [])
+        ),
         CONF_CALENDAR_DURATION: calendar_duration,
         CONF_SCAN_INTERVAL: scan_interval,
         CONF_PUBLISH_WEBCAL: publish_webcal,
@@ -123,6 +150,21 @@ def normalize_options(values: Mapping[str, Any]) -> dict[str, Any]:
     if publish_webcal and isinstance(token, str) and token:
         options[CONF_WEBCAL_TOKEN] = token
     return options
+
+
+def _normalize_favorites(value: object) -> list[str]:
+    """Return typed program and library names without blanks or repeats."""
+
+    if not isinstance(value, (list, tuple)):
+        raise TypeError("invalid_extra_favorites")
+    names = [
+        normalize_display_name(name, MAX_EVENT_TITLE_LENGTH)
+        for name in value
+        if isinstance(name, str) and name.strip()
+    ]
+    if None in names or len(names) > MAX_EXTRA_FAVORITES:
+        raise ValueError("invalid_extra_favorites")
+    return list(dict.fromkeys(name for name in names if name))
 
 
 def _normalize_integer(value: object, error: str) -> int:

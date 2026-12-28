@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -33,14 +34,21 @@ from .config import (
     selected_branches,
 )
 from .const import (
+    ATTR_CALENDAR,
+    ATTR_DAYS_OFF,
     ATTR_EMBED_IMAGES,
     ATTR_FORCE_REFRESH,
+    ATTR_PROGRAMS,
+    ATTR_WEATHER,
+    CONF_AGE_LEEWAY,
     CONF_BIRTH_DATE,
     CONF_BRANCHES,
     CONF_CALENDAR_DURATION,
     CONF_CHILD_NAME,
     CONF_DIGEST_ROUTES,
+    CONF_EXTRA_FAVORITES,
     CONF_FILTER_MODE,
+    CONF_LONGEST_WALK,
     CONF_SCAN_INTERVAL,
     CONFIG_ENTRY_MINOR_VERSION,
     DOMAIN,
@@ -50,12 +58,21 @@ from .coordinator import (
     LibraryConfigEntry,
     LibraryDataCoordinator,
     coverage_warnings,
+    listing_is_healthy,
     source_expansion_details,
     source_keys_for_window,
     source_label,
     supplemental_coverage,
 )
-from .digest import build_digest, image_candidates, select_digest_events
+from .digest import (
+    EmailFacts,
+    EmailSettings,
+    at_library,
+    build_digest,
+    image_candidates,
+    select_digest_events,
+    suits_child,
+)
 from .email_images import (
     EMAIL_IMAGE_DIRECTORY,
     IMAGE_CACHE_TTL_SECONDS,
@@ -67,9 +84,13 @@ from .email_images import (
     remove_stored_image_run,
     store_downloaded_images,
 )
-from .email_render import CardImage, event_at_branch
-from .model import BRANCHES, digest_week_bounds
-from .routes import async_branch_routes, route_label
+from .email_memory import EmailMemory
+from .email_render import DEFAULT_PHOTO_RATIO, EmailPhoto
+from .household import DayOffRule
+from .household_read import async_read_household
+from .model import BRANCHES, Event, digest_week_bounds
+from .programs import ProgramCard
+from .routes import async_branch_routes
 from .webcal import async_register_webcal_view
 
 _LOGGER = logging.getLogger(__name__)
@@ -86,10 +107,40 @@ PLATFORMS: tuple[Platform, ...] = (
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
+_DAY_OFF_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("match"): probatio.All(
+            cv.is_regex, lambda pattern: pattern.pattern
+        ),
+        probatio.Optional("person", default=""): cv.string,
+        probatio.Optional("label", default=""): cv.string,
+        probatio.Optional("all_day", default=False): cv.boolean,
+    }
+)
+_PROGRAM_SCHEMA = probatio.Schema(
+    {
+        probatio.Required("title"): cv.string,
+        probatio.Optional("text", default=""): cv.string,
+        probatio.Optional("needs", default=[]): probatio.All(
+            cv.ensure_list, [cv.string]
+        ),
+        probatio.Optional("photo", default=""): cv.string,
+        probatio.Optional("ends"): cv.time,
+        probatio.Optional("park", default=""): cv.string,
+        probatio.Optional("park_from"): probatio.Coerce(float),
+        probatio.Optional("visits", default=[]): probatio.All(
+            cv.ensure_list, [cv.date]
+        ),
+    }
+)
 RENDER_DIGEST_SCHEMA = probatio.Schema(
     {
         probatio.Optional(ATTR_FORCE_REFRESH, default=True): cv.boolean,
         probatio.Optional(ATTR_EMBED_IMAGES, default=False): cv.boolean,
+        probatio.Optional(ATTR_CALENDAR): cv.entity_domain("calendar"),
+        probatio.Optional(ATTR_WEATHER): cv.entity_domain("weather"),
+        probatio.Optional(ATTR_DAYS_OFF): [_DAY_OFF_SCHEMA],
+        probatio.Optional(ATTR_PROGRAMS): [_PROGRAM_SCHEMA],
     }
 )
 
@@ -205,6 +256,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: LibraryConfigEntry) ->
 async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> bool:
     config = entry_config(entry.data, entry.options)
     client = LibraryClient(async_get_clientsession(hass))
+    email_memory = EmailMemory(hass)
+    await email_memory.async_load()
     coordinator = LibraryDataCoordinator(
         hass,
         entry,
@@ -212,6 +265,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> b
         selected_branches(config),
         date.fromisoformat(config[CONF_BIRTH_DATE]),
         timedelta(seconds=config[CONF_SCAN_INTERVAL]),
+        email_memory,
     )
     entry.runtime_data = coordinator
     await coordinator.async_config_entry_first_refresh()
@@ -230,6 +284,47 @@ async def async_setup_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> b
 
 async def async_unload_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> bool:
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: LibraryConfigEntry) -> None:
+    """Delete what the email remembered about this entry's programs."""
+
+    del entry
+    await EmailMemory(hass).async_remove()
+
+
+async def _async_travel(
+    hass: HomeAssistant, options: Mapping[str, Any], events: Sequence[Event]
+) -> dict[str, tuple[int | None, int | None]]:
+    """Return each branch's walk and drive in minutes, when the entry allows it."""
+
+    if (
+        not options.get(CONF_DIGEST_ROUTES)
+        or not (key := options.get(CONF_API_KEY))
+        or not any(at_library(event) for event in events)
+    ):
+        return {}
+    walking, driving = await async_branch_routes(hass, key)
+    return {
+        code: (
+            walk.minutes if (walk := walking.get(code)) else None,
+            drive.minutes if (drive := driving.get(code)) else None,
+        )
+        for code in walking.keys() | driving.keys()
+    }
+
+
+def _program_cards(programs: Sequence[Mapping[str, Any]]) -> tuple[ProgramCard, ...]:
+    return tuple(
+        ProgramCard(
+            **{
+                **program,
+                "needs": tuple(program["needs"]),
+                "visits": tuple(program["visits"]),
+            }
+        )
+        for program in programs
+    )
 
 
 async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
@@ -280,6 +375,15 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     }
     week_start, week_end = digest_week_bounds(reference_date)
     birth_date = date.fromisoformat(config[CONF_BIRTH_DATE])
+    settings = EmailSettings(
+        child_name=config[CONF_CHILD_NAME],
+        birth_date=birth_date,
+        filter_mode=config[CONF_FILTER_MODE],
+        leeway_months=config[CONF_AGE_LEEWAY],
+        duration_minutes=config[CONF_CALENDAR_DURATION],
+        longest_walk=config[CONF_LONGEST_WALK],
+        extra_favorites=tuple(config[CONF_EXTRA_FAVORITES]),
+    )
     relevant_error_keys = source_keys_for_window(
         data.source_errors, birth_date, week_start, week_end
     )
@@ -295,24 +399,29 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
     selection = select_digest_events(
         data.events,
         birth_date=birth_date,
-        filter_mode=config[CONF_FILTER_MODE],
+        filter_mode=settings.filter_mode,
+        leeway_months=settings.leeway_months,
         week_start=week_start,
         week_end=week_end,
     )
-    routes = {}
-    options = accepted_owner[1]
-    if (
-        options.get(CONF_DIGEST_ROUTES)
-        and (key := options.get(CONF_API_KEY))
-        and any(event_at_branch(event) for event in selection.included)
-    ):
-        walking, driving = await async_branch_routes(hass, key)
-        check_owner()
-        routes = {
-            code: route_label(walking.get(code), driving.get(code), hass.config.units)
-            for code in walking.keys() | driving.keys()
-        }
+    travel = await _async_travel(hass, accepted_owner[1], selection.included)
+    household = await async_read_household(
+        hass,
+        call.context,
+        calendar=call.data.get(ATTR_CALENDAR),
+        weather=call.data.get(ATTR_WEATHER),
+        rules=tuple(DayOffRule(**rule) for rule in call.data.get(ATTR_DAYS_OFF, ())),
+        today=reference_date,
+        week_end=week_end,
+    )
+    check_owner()
+    memory = coordinator.email_memory
     embed_images = call.data[ATTR_EMBED_IMAGES]
+    photo_sources = {
+        event.image_url: event.image_url
+        for event in selection.included
+        if event.image_url
+    }
     if embed_images:
         image_root, source_directory_id = _email_image_storage(hass)
         preparation = coordinator.image_preparation
@@ -337,50 +446,68 @@ async def _async_render_digest(call: ServiceCall) -> ServiceResponse:
                 f"{DOMAIN} store digest images",
             )
         )
-        images: dict[str, CardImage] = {
-            url: (url, "side") for url in download_batch.fallback_urls
-        }
+        photo_sources = {url: url for url in download_batch.fallback_urls}
         embedded_image_paths: tuple[str, ...] = ()
         if stored_images is None:
             image_download_failure_count = download_batch.requested_count
             image_download_failure_examples = (
                 "Home Assistant could not store digest images",
             )
-            images.update(
-                (image.source_url, (image.source_url, "side"))
-                for image in download_batch.images
+            photo_sources.update(
+                (image.source_url, image.source_url) for image in download_batch.images
             )
         else:
-            images.update(
-                (
-                    source_url,
-                    (cid, stored_images.source_url_to_layout.get(source_url, "side")),
-                )
-                for source_url, cid in stored_images.source_url_to_cid.items()
-            )
+            photo_sources.update(stored_images.source_url_to_cid)
             embedded_image_paths = stored_images.paths
+    cards = _program_cards(call.data.get(ATTR_PROGRAMS, ()))
+    # The entry may have been removed while photos loaded, and its store with it.
+    check_owner()
+    unsaved = embed_images and memory.remember_photos(
+        download_batch.ratios, data.events
+    )
+    # Missing or older listings would make their programs look stopped.
+    if (
+        ATTR_PROGRAMS in call.data
+        and coordinator.last_update_success
+        and not source_warnings
+        and listing_is_healthy(data)
+    ):
+        unsaved = True
+        memory.review(
+            data.events,
+            cards,
+            reference_date,
+            lambda event: suits_child(event, settings, reference_date),
+        )
+        coordinator.async_update_listeners()
+    if unsaved:
+        await memory.async_save()
     response = await hass.async_add_executor_job(
         partial(
             build_digest,
-            child_name=config[CONF_CHILD_NAME],
-            birth_date=birth_date,
-            filter_mode=config[CONF_FILTER_MODE],
-            duration_minutes=config[CONF_CALENDAR_DURATION],
-            selected_branches=branches,
-            reference_date=reference_date,
+            settings=settings,
+            facts=EmailFacts(
+                household=household,
+                cards=cards,
+                photos={
+                    url: EmailPhoto(
+                        source, memory.photo_ratios.get(url, DEFAULT_PHOTO_RATIO)
+                    )
+                    for url, source in photo_sources.items()
+                },
+                travel=travel,
+            ),
+            events=data.events,
             selection=selection,
+            reference_date=reference_date,
             source_counts=source_counts,
             source_errors=source_errors,
             source_warnings=source_warnings,
             supplemental_age_failures=supplemental_failures,
             supplemental_age_limitations=supplemental_limitations,
-            images=images if embed_images else None,
-            distance_by_branch_code=distance_by_branch_code,
-            routes=routes,
         )
     )
-    if routes:
-        check_owner()
+    check_owner()
     metadata = cast(dict[str, Any], response["metadata"])
     metadata["expanded_capped_sources"] = source_expansion_details(data.source_statuses)
     metadata["fetched_at"] = data.fetched_at.isoformat()

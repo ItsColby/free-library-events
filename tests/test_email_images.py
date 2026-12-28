@@ -305,7 +305,7 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(batch.images, ())
         self.assertEqual(session.requests, [])
 
-    async def test_follows_only_bounded_trusted_redirects_and_classifies_layout(
+    async def test_follows_only_bounded_trusted_redirects_and_measures_the_photo(
         self,
     ) -> None:
         first_url = "https://libwww.freelibrary.org/images/start.png"
@@ -327,11 +327,7 @@ class EmailImageTests(unittest.IsolatedAsyncioTestCase):
             [request[0] for request in session.requests], [first_url, final_url]
         )
         self.assertEqual((batch.images[0].width, batch.images[0].height), (1200, 600))
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            bundle = email_images.store_downloaded_images(
-                Path(temporary_directory), batch
-            )
-            self.assertEqual(bundle.source_url_to_layout[first_url], "hero")
+        self.assertEqual(batch.ratios, {first_url: 2.0})
 
     async def test_rejects_unsafe_or_excessive_image_redirects(self) -> None:
         first_url = "https://libwww.freelibrary.org/images/start.png"

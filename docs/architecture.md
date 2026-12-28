@@ -14,6 +14,9 @@ flowchart TD
     CalendarItems --> Calendar[Home Assistant calendar]
     CalendarItems --> WebCal
     Snapshot --> Digest[Digest response with optional images]
+    Household[Calendar, forecast and program cards from the caller] --> Digest
+    Digest --> Memory[Photo shapes and program dates]
+    Memory --> Status
     Digest --> Delivery[Caller-owned delivery]
 ```
 
@@ -61,9 +64,9 @@ Email and [calendar](usage.md#use-the-calendar) projections share venue labels, 
 
 The branch, date, and time distinguish occurrences when the publisher reuses a URL across branches or a recurring series. A source date or time change creates a new occurrence identity.
 
-`merge_events` applies a deterministic, input-order-independent rule. It keeps the description tree with the longest text, using node count to break ties, and unions age-category provenance and safe related links from all duplicate rows. It fills available image, end-time, venue, and room fields. An inactive publisher title takes precedence over an overlapping active row, so a cancellation cannot disappear because another feed still carries older copy. See the [excluded titles](usage.md#adjust-your-profile-and-matching).
+`merge_events` applies a deterministic, input-order-independent rule. It keeps the description tree with the longest text, using node count to break ties, and unions age-category provenance and safe related links from all duplicate rows. It fills available image, end-time, venue, and room fields. An inactive publisher title takes precedence over an overlapping active row, so a cancellation cannot disappear because another feed still carries older copy. See [how each consumer treats those titles](usage.md#adjust-your-profile-and-matching).
 
-Each digest card holds the full event, a description excerpt, a truncation flag, and an optional image with its layout. The excerpt clips the tree at a word boundary measured in whitespace-collapsed text. Highlights, location notes, directions, calendar links, and related links use the full event, so supporting wording and links still count when they fall outside the excerpt.
+A digest card shows the program card's text or the main points of the publisher's description. Calendar links use the full event, so supporting wording and links outside the main points still count.
 
 ### Age fit
 
@@ -75,7 +78,7 @@ Explicit numeric ranges joined directly by `or`, such as “ages 3 to 5 or ages 
 
 An open-ended minimum, such as “ages 5 and up,” excludes younger children but is not by itself a match for older ones. A rule that children below an age need an adult with them is not an upper age limit.
 
-[`AGE_CATEGORY_WINDOWS`](../custom_components/free_library_events/model.py) gives publisher categories local month ranges with inclusive starts and exclusive ends. [Match mode](usage.md#adjust-your-profile-and-matching) applies to results through `FILTER_MODE_FITS` independently of acquisition.
+[`AGE_CATEGORY_WINDOWS`](../custom_components/free_library_events/model.py) gives publisher categories local month ranges with inclusive starts and exclusive ends. [Match mode](usage.md#adjust-your-profile-and-matching) and the age leeway apply to results through `FILTER_MODE_FITS` independently of acquisition.
 
 ## Projections have different clocks and guarantees
 
@@ -89,7 +92,7 @@ The Home Assistant calendar, WebCal, and the digest's Google Calendar links shar
 
 ## Recovery retains evidence without concealing failure
 
-A refresh with at least one successful base feed rebuilds the snapshot from successful sources and expansions. Extra calendar rows may come from a successful expansion earlier today or yesterday. Failed base sources contribute errors instead of older rows. If every base source fails, the coordinator fails the update and retains its previous snapshot, if any. The cache is memory-only. See [coverage and recovery](usage.md#check-coverage-and-recover) for how each consumer handles failure.
+A refresh with at least one successful base feed rebuilds the snapshot from successful sources and expansions. Extra calendar rows may come from a successful expansion earlier today or yesterday. Failed base sources contribute errors instead of older rows. If every base source fails, the coordinator fails the update and retains its previous snapshot, if any. The event cache is memory-only. See [coverage and recovery](usage.md#check-coverage-and-recover) for how each consumer handles failure.
 
 The first failure in a complete-failure streak can receive a five-minute expedited retry only when all failures are retryable transport/HTTP failures and setup has finished. Policy, TLS, parsing, and unsafe-source failures do not qualify. Later failures in the same streak use Core's normal scheduling; any successful base-source refresh resets the streak. Setup retry scheduling belongs to Home Assistant Core.
 
@@ -101,11 +104,15 @@ The [digest action](usage.md#render-and-send-a-weekly-digest) captures the profi
 
 Event details, registration, directions, and Google Calendar creation are user-followed links. Google Calendar creation links give their 4,096-character budget first to the official listing and required location and fallback-duration context, then to optional related links and description text. If the required content exceeds the budget, the email omits the creation link and keeps the official listing.
 
-The [email renderer](../custom_components/free_library_events/email_render.py) serializes the description tree to styled HTML, preserving structure and safe inline links in excerpts, and flattens descriptions to one line for plain-text email. The digest must remain readable in clients that ignore responsive CSS. See the [markup tests](../tests/test_digest.py) for the fallback and responsive layouts.
+[`digest.py`](../custom_components/free_library_events/digest.py) decides what the email says and [`email_render.py`](../custom_components/free_library_events/email_render.py) how it looks, as HTML and plain text. The digest must remain readable in clients that ignore responsive CSS, so the HTML uses none: photo sizes come from each photo's shape and the measured [letter widths](../custom_components/free_library_events/letter_widths.py) of the text beside it. See the [email tests](../tests/test_weekly_email.py).
 
-The first successful Monday setup or automatic refresh with matching images starts one background batch per loaded entry for that digest week. Polls joined by an explicit refresh skip preparation to avoid duplicate requests during rendering. Preparation uses the same selection and distance order as the digest. Each unique URL gets at most one direct request, without redirects. The coordinator keeps only supported images with an explicit HTTP freshness lifetime in memory. Unloading cancels preparation. Restarting or reloading loses the batch, and the next week's automatic refresh replaces it.
+The caller names the household calendar and forecast entities and passes the days-off rules and [program cards](usage.md#write-cards-for-recurring-programs), so entry options hold no household detail. [`household_read.py`](../custom_components/free_library_events/household_read.py) reads both entities through their response actions with the caller's context. A calendar failure appears in the email; a forecast failure only leaves the forecast out. A program card applies only while the listing still matches it, so a changed program falls back to the publisher's words.
 
-With [embedding enabled](usage.md#include-inline-event-images), [`email_images.py`](../custom_components/free_library_events/email_images.py) deduplicates URLs, limits downloads, and revalidates redirects. A fresh prepared image for the same week and URL replaces a download. The render never waits for preparation. Supported file signatures identify image types. Cards use images from the resulting map keyed by source URL. Stored images carry a CID and layout. Transient request failures, batch limits, and storage failures can retain the remote URL in the poster layout. Invalid data, unsafe redirects, missing images, and per-file oversize failures omit the image. With embedding disabled, cards use the event's remote image in the poster layout.
+[`EmailMemory`](../custom_components/free_library_events/email_memory.py) stores the shapes of listed photos, when each program card was last listed, and the current program notices. A card first seen without a listing counts from that day. Only a render with program cards and complete listings updates the notices.
+
+The first successful setup or automatic refresh with matching images, from the day before the digest week through its Monday, starts one background batch per loaded entry for that digest week. Polls joined by an explicit refresh skip preparation to avoid duplicate requests during rendering. Preparation uses the same selection and distance order as the digest. Each unique URL gets at most one direct request, without redirects. The coordinator keeps only supported images with an explicit HTTP freshness lifetime in memory. Unloading cancels preparation. Restarting or reloading loses the batch, and the next week's automatic refresh replaces it.
+
+With [embedding enabled](usage.md#include-inline-event-images), [`email_images.py`](../custom_components/free_library_events/email_images.py) deduplicates URLs, limits downloads, and revalidates redirects. A fresh prepared image for the same week and URL replaces a download, and an expired one stands in when the download fails. The render never waits for preparation. Supported file signatures identify image types. Cards use images from the resulting map keyed by source URL. Stored images carry a CID. Transient request failures, batch limits, and storage failures can retain the remote URL. Invalid data, unsafe redirects, missing images, and per-file oversize failures omit the image. With embedding disabled, cards use the event's remote image.
 
 The [image store](../custom_components/free_library_events/email_images.py) owns run directories, rollback, and cleanup eligibility. CID values use attachment basenames, and only images referenced by final HTML are returned. The [storage task](../custom_components/free_library_events/__init__.py) schedules cleanup even if the caller cancels during writes. Later embedded renders attempt to purge stale runs, and startup can purge runs at the current location before expiry. Setup and rendering continue if the image directory is unreadable. Filesystem errors or downtime can delay removal.
 

@@ -17,10 +17,8 @@ TIMEZONE = "America/New_York"
 LIBRARY_TIME_ZONE = ZoneInfo(TIMEZONE)
 FILTER_MODE_FITS: dict[str, frozenset[str]] = {
     "Strict": frozenset({"best"}),
-    "Recommended": frozenset({"best", "good", "possible"}),
-    "Broad": frozenset({"best", "good", "possible", "broad"}),
+    "Recommended": frozenset({"best", "good", "possible", "broad"}),
 }
-EN_DASH = "\N{EN DASH}"
 MAX_CHILD_NAME_LENGTH = 80
 MAX_DESCRIPTION_LINKS = 50
 MAX_EVENT_DESCRIPTION_LENGTH = 50_000
@@ -525,36 +523,6 @@ class Description:
     def node_count(self) -> int:
         return sum(node.tag != "boundary" for node in self.nodes)
 
-    def prefix(self, length: int, suffix: str) -> Description:
-        """Keep a prefix measured in whitespace-collapsed characters."""
-
-        if not length:
-            return (
-                Description(
-                    (DescriptionNode("p", end=2), DescriptionNode("text", suffix))
-                )
-                if suffix
-                else Description()
-            )
-        end = 0
-        for word in re.finditer(r"\S+", self.source_text):
-            if length <= len(word[0]):
-                end = word.start() + length
-                break
-            length -= len(word[0]) + 1
-
-        for index, node in enumerate(self.nodes):
-            if node.source_text and end <= len(node.source_text):
-                stop = index + 1
-                prefix = [
-                    replace(ancestor, end=stop) if ancestor.end > stop else ancestor
-                    for ancestor in self.nodes[:index]
-                ]
-                prefix.append(replace(node, value=node.value[:end] + suffix))
-                return Description(tuple(prefix))
-            end -= len(node.source_text)
-        raise ValueError("Description prefix exceeds source text")
-
 
 @dataclass(frozen=True, slots=True)
 class Event:
@@ -903,41 +871,22 @@ def source_age_categories_for_window(
     return tuple(category for category in AGE_CATEGORY_ORDER if category in categories)
 
 
-def format_age(birth_date: date, event_date: date) -> str:
-    """Return a conversational age without day-level precision."""
-
-    years, months, _ = age_on(birth_date, event_date)
-    completed_months = years * 12 + months
-    if completed_months < 2:
-        completed_weeks = (event_date - birth_date).days // 7
-        if completed_weeks == 0:
-            return "under 1 week"
-        return f"{completed_weeks} week" + ("s" if completed_weeks != 1 else "")
-    if completed_months < 24:
-        return f"{completed_months} months"
-    if years < 5 and 5 <= months <= 7:
-        return f"{years}½ years"
-    return f"{years} years"
-
-
 def format_time(value: time) -> str:
-    return value.strftime("%I:%M %p").lstrip("0")
+    """Return a clock time without a leading zero or an empty minute."""
+
+    return value.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
 
 
 def format_event_time(event: Event) -> str:
-    """Return a start time and any confident official end time."""
+    """Return the start and any stated end, naming a shared AM or PM once."""
 
-    start, end = event_calendar_span(event, duration_minutes=0)
-    local_start = start.astimezone(LIBRARY_TIME_ZONE)
-    start_label = format_time(local_start.time())
+    start = format_time(event.start_time)
     if event.end_at is None:
-        return start_label
-    local_end = end.astimezone(LIBRARY_TIME_ZONE)
-    end_label = format_time(local_end.time())
-    if local_start.utcoffset() != local_end.utcoffset():
-        start_label += f" {local_start:%Z}"
-        end_label += f" {local_end:%Z}"
-    return f"{start_label} {EN_DASH} {end_label}"
+        return start
+    end = format_time(event.end_at.time())
+    if start[-2:] == end[-2:]:
+        start = start[:-3]
+    return f"{start} - {end}"
 
 
 TIME_RANGE_RE = re.compile(
@@ -1398,6 +1347,18 @@ def event_is_active(event: Event) -> bool:
     """Return whether an event title still presents an actionable occurrence."""
 
     return INACTIVE_TITLE_RE.search(event.title) is None
+
+
+def split_inactive_title(title: str) -> tuple[str, str]:
+    """Separate a title from the word that says it is off, for its own tag."""
+
+    if (match := INACTIVE_TITLE_RE.search(title)) is None:
+        return title, ""
+    label = match.group(0).capitalize().replace("Cancelled", "Canceled")
+    around = rf"[*(\[]*{INACTIVE_TITLE_RE.pattern}[*)\]]*"
+    rest = re.sub(around, "", title, count=1, flags=re.IGNORECASE)
+    rest = " ".join(rest.split()).strip(" -:\u2013\u2014")
+    return rest or title, label
 
 
 _AVAILABILITY_SUBJECT = r"(?:session|class|event|program|workshop|registration)"

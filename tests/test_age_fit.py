@@ -533,10 +533,58 @@ class AgeFitTests(unittest.TestCase):
             ):
                 self.assertEqual(matching.classify_event(event, birth_date), expected)
 
-    def test_broad_fit_is_excluded_in_recommended_mode(self) -> None:
-        self.assertFalse(matching.include_fit("broad", "Recommended"))
+    def test_leeway_admits_only_stated_ages_within_it(self) -> None:
+        birth_date = date(2025, 12, 1)
+        for description, months, expected in (
+            ("For ages 18 to 36 months.", 6, "good"),
+            ("For ages 18 to 36 months.", 0, "exclude"),
+            ("For ages 3 to 5 years.", 6, "exclude"),
+            ("For ages 0 to 9 months.", 6, "good"),
+            ("For ages 15 to 17 months.", 2, "good"),
+            ("For ages 15 to 17 months.", 6, "good"),
+        ):
+            with self.subTest(description=description, months=months):
+                event = make_event(
+                    title="Library Program",
+                    description=description,
+                    event_date=date(2027, 1, 5),
+                )
+                self.assertEqual(
+                    matching.classify_event(event, birth_date, months), expected
+                )
 
-    def test_matching_fit_is_the_fit_of_an_active_event_the_filter_includes(
+    def test_strict_does_not_relax_a_minimum_for_a_matching_category(self) -> None:
+        event = make_event(
+            title="Library Program",
+            description="For ages 18 months and up.",
+            event_date=date(2027, 1, 5),
+            age_categories=("Toddler",),
+        )
+        birth_date = date(2025, 12, 1)
+        self.assertIsNone(matching.matching_fit(event, birth_date, "Strict", 6))
+        self.assertEqual(
+            matching.matching_fit(event, birth_date, "Recommended", 6), "best"
+        )
+
+    def test_ages_are_labeled_only_as_the_listing_states_them(self) -> None:
+        for description, expected in (
+            ("For ages 18 to 36 months.", "1½ - 3 years"),
+            ("For ages 3 to 5 years.", "3 - 5 years"),
+            ("For friends 5 and under.", "0 - 5 years"),
+            ("For ages 0 to 18 months, then ages 2 to 5 years.", ""),
+            ("Children 8 and under must be with an adult.", ""),
+            ("All ages welcome!", "All ages"),
+            ("Songs and stories.", ""),
+        ):
+            with self.subTest(description=description):
+                self.assertEqual(
+                    matching.stated_ages(
+                        make_event(title="Library Program", description=description)
+                    ),
+                    expected,
+                )
+
+    def test_a_canceled_event_keeps_its_fit_but_does_not_match(
         self,
     ) -> None:
         cases = (
@@ -552,7 +600,7 @@ class AgeFitTests(unittest.TestCase):
                     description="Learn how to support your child.",
                 ),
                 date(2025, 11, 17),
-                "Broad",
+                "Recommended",
                 None,
             ),
             (
@@ -561,18 +609,18 @@ class AgeFitTests(unittest.TestCase):
                     description="For babies and toddlers with caregivers.",
                 ),
                 date(2023, 5, 17),
-                "Broad",
-                None,
+                "Recommended",
+                "best",
             ),
         )
         for event, birth_date, mode, expected in cases:
             with self.subTest(title=event.title, mode=mode):
                 self.assertEqual(
-                    matching.matching_fit(event, birth_date, mode), expected
+                    matching.matching_fit(event, birth_date, mode, 0), expected
                 )
                 self.assertIs(
-                    matching.event_matches(event, birth_date, mode),
-                    expected is not None,
+                    matching.event_matches(event, birth_date, mode, 0),
+                    expected is not None and not event.title.startswith("Cancelled"),
                 )
 
     def test_children_number_range_without_age_words_or_units_has_no_age_fit(

@@ -41,12 +41,12 @@ NEWBORN_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 AGE_AND_UNDER_RE = re.compile(
-    r"\b(?:(?P<context>ages?|children|kids|babies|toddlers|people)\s*)?"
+    r"\b(?:(?P<context>ages?|children|kids|friends|babies|toddlers|people)\s*)?"
     r"(?P<value>\d{1,3})\s*(?P<unit>months?|mos?|years?|yrs?)?\s+and under\b",
     re.IGNORECASE,
 )
 UNDER_AGE_RE = re.compile(
-    r"\b(?:(?P<context>ages?|children|kids|babies|toddlers|people)\s+)?"
+    r"\b(?:(?P<context>ages?|children|kids|friends|babies|toddlers|people)\s+)?"
     r"under\s+(?P<age_prefix>age\s+)?(?P<value>\d{1,3})\s*"
     r"(?P<unit>months?|mos?|years?|yrs?)?\b",
     re.IGNORECASE,
@@ -258,8 +258,73 @@ _GROUP_AUDIENCES = tuple(
 )
 
 
-def classify_event(event: Event, birth_date: date) -> FitRank:
-    """Classify age fit on the event date."""
+def _age_span(low: int, high: int) -> str:
+    """Label a range of months in the unit both ends read naturally in."""
+
+    if high % 12 or low % 6 or low == 6:
+        return f"{low} - {high} months"
+
+    def years(months: int) -> str:
+        whole, rest = divmod(months, 12)
+        return f"{whole}½" if rest == 6 else f"{months / 12:g}"
+
+    return f"{years(low)} - {years(high)} years"
+
+
+def stated_ages(event: Event) -> str:
+    """Return the ages the listing itself states, or nothing when it states none."""
+
+    text = f"{event.title} {event.description}"
+    if match := NEWBORN_RANGE_RE.search(text):
+        unit = _months_per_unit(match.group("high_unit"))
+        return _age_span(0, int(match.group("high")) * unit)
+    ranges = [m for m in AGE_RANGE_RE.finditer(text) if _has_age_range_evidence(m)]
+    if ranges:
+        if len(ranges) > 1:
+            return ""
+        low_unit, high_unit = ranges[0].group("low_unit", "high_unit")
+        return _age_span(
+            int(ranges[0].group("low")) * _months_per_unit(low_unit or high_unit),
+            int(ranges[0].group("high")) * _months_per_unit(high_unit or low_unit),
+        )
+    for match in AGE_AND_UNDER_RE.finditer(text):
+        if (
+            match.group("context") or match.group("unit")
+        ) and not _ADULT_REQUIRED_TRAIL_RE.match(text, match.end()):
+            unit = _months_per_unit(match.group("unit"))
+            return _age_span(0, int(match.group("value")) * unit)
+    return (
+        "All ages"
+        if re.search(
+            r"\bfor all ages\b|\b(?:kids|children) of all ages\b"
+            r"|\ball ages (?:are )?welcome\b|\beven the littlest\b",
+            text,
+            re.IGNORECASE,
+        )
+        else ""
+    )
+
+
+def _nearby_age_fit(
+    text: str, child_months: float, leeway_months: int
+) -> FitRank | None:
+    """Return the fit of stated ages that miss the child's own age."""
+
+    nearby = {
+        _explicit_age_fit(text, max(0.0, child_months + shift))
+        for shift in range(-leeway_months, leeway_months + 1)
+    }
+    if nearby & {"best", "broad"}:
+        return "good"
+    return None if None in nearby else "exclude"
+
+
+def classify_event(event: Event, birth_date: date, leeway_months: int = 0) -> FitRank:
+    """Classify age fit on the event date.
+
+    The leeway keeps an event whose stated ages the child is that close to, on either
+    side. It never widens the library's own age categories.
+    """
 
     if event.event_date < birth_date:
         return "exclude"
@@ -268,6 +333,8 @@ def classify_event(event: Event, birth_date: date) -> FitRank:
     text = f"{title_text} {description_text}"
     child_months = age_in_months(birth_date, event.event_date)
     explicit = _explicit_age_fit(text, child_months)
+    if explicit == "exclude" and leeway_months:
+        explicit = _nearby_age_fit(text, child_months, leeway_months)
     if explicit is not None:
         return explicit
 
@@ -327,16 +394,23 @@ def include_fit(fit: FitRank, filter_mode: str) -> bool:
     return fit in FILTER_MODE_FITS[filter_mode]
 
 
-def matching_fit(event: Event, birth_date: date, filter_mode: str) -> FitRank | None:
-    """Return the age fit of an active event the filter includes, else None."""
+def matching_fit(
+    event: Event, birth_date: date, filter_mode: str, leeway_months: int
+) -> FitRank | None:
+    """Return the age fit of an event the filter includes, else None."""
 
-    if not event_is_active(event):
-        return None
-    fit = classify_event(event, birth_date)
+    fit = classify_event(
+        event, birth_date, leeway_months if filter_mode == "Recommended" else 0
+    )
     return fit if include_fit(fit, filter_mode) else None
 
 
-def event_matches(event: Event, birth_date: date, filter_mode: str) -> bool:
+def event_matches(
+    event: Event, birth_date: date, filter_mode: str, leeway_months: int
+) -> bool:
     """Return whether an active event passes the configured age filter."""
 
-    return matching_fit(event, birth_date, filter_mode) is not None
+    return (
+        event_is_active(event)
+        and matching_fit(event, birth_date, filter_mode, leeway_months) is not None
+    )
