@@ -7,7 +7,6 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from difflib import SequenceMatcher
 from itertools import pairwise
 from statistics import median
 
@@ -41,7 +40,6 @@ class ProgramCard:
     ends: time | None = None
     park: str = ""
     park_from: float | None = None
-    visits: tuple[date, ...] = ()
 
     def names(self, title: str) -> bool:
         return title_key(self.title) == title_key(title)
@@ -74,15 +72,6 @@ def title_key(title: str) -> str:
     return " ".join(
         word for word in re.findall(r"[a-z0-9]+", text) if word not in _FILLER
     )
-
-
-def title_similarity(first: str, second: str) -> float:
-    """Compare two titles whatever their word order; nothing is like an empty one."""
-
-    left, right = (" ".join(sorted(title_key(t).split())) for t in (first, second))
-    if not left or not right:
-        return 0.0
-    return SequenceMatcher(None, left, right).ratio()
 
 
 def program_key(event: Event) -> ProgramKey:

@@ -63,7 +63,7 @@ async def _async_entries(
         entity_id,
         ("calendar", "get_events", "events"),
         {
-            "start_date_time": midnight(today - timedelta(days=365)),
+            "start_date_time": midnight(today),
             "end_date_time": midnight(until + timedelta(days=1)),
         },
     )
@@ -112,17 +112,13 @@ async def async_read_household(
         await _async_entries(
             hass, context, calendar, today, week_end + timedelta(days=7)
         )
-        if calendar
+        if calendar and rules
         else ()
     )
     forecast = await _async_forecast(hass, context, weather) if weather else {}
     if entries is None:
         return Household(calendar_failed=True, forecast=forecast)
     return Household(
-        entries=entries,
-        busy=tuple(
-            entry for entry in entries if not any(rule.marks(entry) for rule in rules)
-        ),
         days_off=find_days_off(entries, rules),
         forecast=forecast,
     )
