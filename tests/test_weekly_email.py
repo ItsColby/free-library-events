@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -18,6 +19,7 @@ from custom_components.free_library_events.household import (
     parse_entries,
     parse_forecast,
 )
+from custom_components.free_library_events.letter_widths import text_width
 from custom_components.free_library_events.model import BRANCHES, Event
 from custom_components.free_library_events.programs import (
     ProgramCard,
@@ -157,44 +159,72 @@ def test_travel_is_left_out_for_an_event_held_elsewhere() -> None:
     assert "openrouteservice" not in html
 
 
-def test_the_household_calendar_marks_days_off_conflicts_and_saved_events() -> None:
-    rules = (
-        DayOffRule("closed", label="No daycare"),
-        DayOffRule(r"\bpto\b", person="Robin", all_day=True),
-    )
+def test_the_household_calendar_gives_only_labeled_days_off() -> None:
+    rules = (DayOffRule("closed", "No daycare"),)
     entries = (
         CalendarEntry(
-            "Robin PTO",
-            datetime(2027, 1, 4),  # noqa: DTZ001
-            datetime(2027, 1, 6),  # noqa: DTZ001
-            all_day=True,
+            "Daycare closed",
+            datetime(2027, 1, 8),  # noqa: DTZ001
+            datetime(2027, 1, 12),  # noqa: DTZ001
         ),
-        _entry("Daycare closed", _MONDAY, 8, 17),
+        _entry("Daycare closed", _MONDAY, 8, 41),
         _entry("Dentist", _MONDAY, 11, 12),
         _entry("Music with Sam", _SATURDAY, 11, 12),
     )
     days_off = find_days_off(entries, rules)
-    assert {day: (off.labels, off.people) for day, off in days_off.items()} == {
-        _MONDAY: (("No daycare",), ("Robin",)),
-        date(2027, 1, 5): ((), ("Robin",)),
-    }
+    off = ("No daycare",)
+    assert days_off == dict.fromkeys(
+        (_MONDAY, date(2027, 1, 5), date(2027, 1, 8), date(2027, 1, 11)), off
+    )
 
     html = _render(
         (_STORYTIME, _MUSIC),
-        household=Household(
-            entries=entries,
-            busy=tuple(e for e in entries if not any(r.marks(e) for r in rules)),
-            days_off=days_off,
-            forecast={_MONDAY: ("🌧️", 41.6)},
-        ),
+        household=Household(days_off=days_off, forecast={_MONDAY: ("🌧️", 41.6)}),
     )["html"]
 
-    assert "Robin’s off Mon - Tue, no daycare Monday" in html
+    assert "🏡 No daycare Mon, Tue, Fri" in html
     assert "42°" in html
-    assert "Dentist at 11 AM" in html
-    assert html.count("On calendar") == 1
-    # The day-off entry fills the storytime's hours but is no conflict.
-    assert "Daycare closed" not in html
+    assert "Dentist" not in html
+
+
+@pytest.mark.parametrize("ends", [None, time(11, 30)])
+def test_the_text_beside_a_photo_has_room_on_the_phone(ends: time | None) -> None:
+    # As drawn by Gmail on the phone: 14 px bold, inside a card 364 px wide.
+    assert text_width("11:30 AM", 14, bold=True) >= 65
+    url = "https://libwww.freelibrary.org/a.jpg"
+    event = replace(_STORYTIME, image_url=url)
+    html = _render(
+        (event,),
+        cards=(ProgramCard("Baby Storytime", ends=ends),),
+        photos={url: email_render.EmailPhoto("cid:event-01.jpg", 1.0)},
+    )["html"]
+
+    photo = int(re.findall(r'<img [^>]*width="(\d+)"', html)[0])
+    shown = "10:30 - 11:30 AM" if ends else "10:30 AM"
+    beside = text_width(shown, 14, bold=True)
+    if not ends:
+        beside += text_width("+ Calendar", 13, bold=True) + 34
+    assert 120 <= photo <= 340 - 12 - beside
+    # The button starts its own line only when the time leaves it no room.
+    assert (f"{shown}</b></div>" in html) is bool(ends)
+
+
+def test_an_exhibit_keeps_its_photo_beside_long_ages_and_an_end_date() -> None:
+    url = "https://libwww.freelibrary.org/a.jpg"
+    event = make_event(
+        _STORYTIME,
+        title="Exhibit",
+        description="Through January 31.",
+        age_categories=("Toddler", "Preschool", "School Age"),
+        image_url=url,
+    )
+    html = _render(
+        (event,),
+        travel={"SWK": (45, 9)},
+        photos={url: email_render.EmailPhoto("cid:event-01.jpg", 1.5)},
+    )["html"]
+    assert "Through Jan 31" in html and "Toddler - School Age" in html
+    assert int(re.findall(r'<img [^>]*width="(\d+)"', html)[0]) >= 150
 
 
 def test_an_unreadable_calendar_is_disclosed() -> None:
@@ -203,18 +233,6 @@ def test_an_unreadable_calendar_is_disclosed() -> None:
     for body in (payload["html"], payload["message"]):
         assert "Calendar unavailable, days off not shown" in body
     assert payload["metadata"]["calendar_available"] is False
-
-
-def test_two_past_outings_make_a_favorite() -> None:
-    def subject(count: int) -> str:
-        visits = tuple(
-            _entry("Music with Sam", date(2026, 10, 3 + 7 * week), 11, 12)
-            for week in range(count)
-        )
-        return str(_render((_MUSIC,), household=Household(entries=visits))["subject"])
-
-    assert subject(1).startswith("📚")
-    assert subject(2).startswith("💗 Music with Sam")
 
 
 def test_a_program_card_yields_when_its_listing_changes() -> None:
@@ -284,21 +302,6 @@ def test_an_oversized_week_still_lists_every_event() -> None:
         assert all(event.link in body for event in events)
 
 
-def test_only_the_saved_session_is_on_the_calendar_and_conflicts_still_show() -> None:
-    later = replace(_STORYTIME, start_time=time(15, 0))
-    start = _STORYTIME.starts_at
-    saved = CalendarEntry("Baby Storytime", start, start + timedelta(hours=1))
-    dentist = CalendarEntry("Dentist", start, start + timedelta(hours=1))
-    html = _render(
-        (_STORYTIME, later),
-        household=Household(entries=(saved, dentist), busy=(saved, dentist)),
-    )["html"]
-
-    assert html.count("On calendar") == 1
-    assert html.count("Dentist at") == 1
-    assert "Baby Storytime at" not in html
-
-
 def test_a_card_end_is_ignored_once_the_program_starts_after_it() -> None:
     card = ProgramCard("Baby Storytime", ends=time(11, 30))
 
@@ -331,7 +334,7 @@ def test_calendar_and_forecast_responses_become_library_wall_time() -> None:
         ]
     )
     assert timed.start.isoformat() == "2027-01-05T10:00:00"
-    assert whole.all_day and not timed.all_day
+    assert whole.end.isoformat() == "2027-01-06T00:00:00"
 
     forecast = parse_forecast(
         [

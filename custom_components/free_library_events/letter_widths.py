@@ -1,6 +1,7 @@
 """Letter widths of the email's font, so photos and rows are sized before sending.
 
 Percentages of the font size, measured in Roboto, the font Gmail shows on Android.
+A phone's own text setting draws it wider than that, so every width allows for it.
 """
 
 from __future__ import annotations
@@ -173,6 +174,7 @@ _BOLD = {
 }
 _EMOJI = 137.0
 _OTHER = 56.0
+_PHONE_TEXT = 1.12
 
 # Emoji whose code points sit among ordinary symbols.
 _SMALL_EMOJI = "⏰⚠☀☁⛅⛈❄"
@@ -191,6 +193,7 @@ def text_width(text: str, size: float, *, bold: bool = False) -> float:
             for letter in text
         )
         * size
+        * _PHONE_TEXT
         / 100
     )
 

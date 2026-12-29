@@ -1,7 +1,6 @@
 """Draw the weekly email for a phone, from facts already decided elsewhere.
 
-Every row is sized before sending, because an email cannot measure itself: photos end
-level with the text beside them and a line of facts never runs onto a second row.
+Estimate row sizes before sending so photos leave room for the text beside them.
 """
 
 from __future__ import annotations
@@ -35,8 +34,8 @@ _WEEKDAY_COLORS = (
     "#e0f4f4",
     "#fff1d6",
 )
-# A Pixel 6a is 412 px wide; page and card padding leave this for text.
-_CARD_WIDTH = 368
+# A Pixel 6a is 412 px wide. Gmail keeps 24 px on each side and a card 12.
+_CARD_WIDTH = 340
 _GAP = 12
 _WIDE_PHOTO = 1.9
 _HEART = "\N{GROWING HEART}"
@@ -75,12 +74,9 @@ class EmailEvent:
     status: str = ""
     closed: bool = False
     favorite: bool = False
-    visits: int = 0
     near: bool = False
     calendar_url: str = ""
-    on_calendar: bool = False
     next_date: str = ""
-    clash: str = ""
     photo: EmailPhoto | None = None
 
     @property
@@ -164,10 +160,6 @@ def subject(email: WeeklyEmail) -> str:
     return f"{_HEART} {favorite.title} {favorite.day:%a} {start}{others}, {span}"
 
 
-def fits_heading(day_off: str) -> bool:
-    return text_width(f"🏡 {day_off}", 14, bold=True) <= _CARD_WIDTH
-
-
 def _favorite(email: WeeklyEmail) -> EmailEvent | None:
     return next((e for e in email.events if e.favorite and not e.closed), None)
 
@@ -203,8 +195,7 @@ def _tag(event: EmailEvent) -> tuple[str, str] | None:
         return event.status, _STATUS
     if not event.favorite:
         return None
-    visits = f" · {event.visits} visits" if event.visits > 1 else ""
-    return f"{_HEART} Favorite{visits}", _FAVORITE
+    return f"{_HEART} Favorite", _FAVORITE
 
 
 def _tag_width(event: EmailEvent) -> float:
@@ -246,18 +237,8 @@ def _title_html(event: EmailEvent) -> tuple[str, str]:
 
 
 def _pill(event: EmailEvent) -> tuple[str, float]:
-    """Return the calendar button or its done mark, with the width it takes."""
+    """Return the calendar button, with the width it takes."""
 
-    if event.on_calendar:
-        text = "✓ On calendar"
-        return (
-            (
-                '<span style="display:inline-block;padding:4px 0;font-size:13px;'
-                f"line-height:18px;font-weight:bold;color:{_OFF};"
-                f'white-space:nowrap">{text}</span>'
-            ),
-            text_width(text, 13, bold=True),
-        )
     if event.closed or not event.calendar_url:
         return "", 0
     text = "+ Calendar"
@@ -272,45 +253,76 @@ def _pill(event: EmailEvent) -> tuple[str, float]:
     )
 
 
-def _when(event: EmailEvent) -> tuple[str, float]:
-    """Return the time and its calendar button as one line, with its width."""
+def _when(event: EmailEvent, room: float) -> tuple[str, float, int]:
+    """Return the time and its calendar button, with their width and height.
+
+    The button moves under the time where the two don't fit the room.
+    """
 
     pill, pill_width = _pill(event)
-    line = (
-        '<div style="font-size:14px;line-height:34px;white-space:nowrap">'
-        f'<b style="color:{_INK}">{_esc(event.time)}</b>{" &nbsp;" if pill else ""}'
-        f"{pill}</div>"
-    )
-    return line, text_width(event.time, 14, bold=True) + 9 + pill_width
+    time = f'<b style="color:{_INK};white-space:nowrap">{_esc(event.time)}</b>'
+    width = text_width(event.time, 14, bold=True)
+    if not pill:
+        return _row(time, 14, 24, _INK), width, 24
+    if width + 9 + pill_width > room:
+        return (
+            f"{_row(time, 14, 22, _INK)}{_row(pill, 14, 36, _INK)}",
+            max(width, pill_width),
+            58,
+        )
+    # An ordinary space, so a phone with larger text still wraps the button.
+    return _row(f"{time}&nbsp; {pill}", 14, 34, _INK), width + 9 + pill_width, 34
 
 
-def _travel_and_age(event: EmailEvent) -> tuple[str, float]:
-    """Return travel, ages and an exhibit's last day as one line, with its width."""
+def _travel_and_age(event: EmailEvent, room: float) -> tuple[str, float, int]:
+    """Return travel, ages and an exhibit's last day, with their width and height."""
 
     parts = []
     if event.minutes is not None:
         label = f"{'🚶' if event.walk else '🚗'} {event.minutes} min"
-        style = f' style="color:{_OFF};font-weight:bold"' if event.walk else ""
-        parts.append((f"<span{style}>{label}</span>", label))
-    parts += [(_esc(value), value) for value in (event.ages, event.through) if value]
-    line = "&nbsp;· ".join(
-        f'<span style="white-space:nowrap">{markup}</span>' for markup, _ in parts
+        style = f"color:{_OFF};font-weight:bold;" if event.walk else ""
+        parts.append((style, label))
+    parts += [("", value) for value in (event.ages, event.through) if value]
+    if not parts:
+        return "", 0, 0
+    pieces = [
+        f'<span style="{style}white-space:nowrap">{_esc(label)}</span>'
+        for style, label in parts
+    ]
+    labels = [label for _, label in parts]
+    whole = text_width(f"{NBSP}· ".join(labels), 13, bold=event.walk) + 2
+    if whole <= room:
+        return _row("&nbsp;· ".join(pieces), 13, 18, _SOFT), whole, 18
+    rows, widths = pieces, labels
+    if len(parts) == 3:
+        tail = f"{NBSP}· ".join(labels[1:])
+        if text_width(tail, 13) + 2 <= room:
+            rows = [pieces[0], "&nbsp;· ".join(pieces[1:])]
+            widths = [labels[0], tail]
+    return (
+        "".join(_row(row, 13, 18, _SOFT) for row in rows),
+        max(text_width(text, 13, bold=event.walk) for text in widths) + 2,
+        18 * len(rows),
     )
-    text = f"{NBSP}· ".join(text for _, text in parts)
-    return line, text_width(text, 13, bold=event.walk) + 2
 
 
-def _place(event: EmailEvent) -> tuple[str, str]:
+def _place(event: EmailEvent, room: float) -> tuple[str, float, int]:
+    """Return where to go, with its width and height."""
+
     heart = f"{NBSP}{_HEART}" if event.near and not event.favorite else ""
-    label = _esc(event.place)
+    whole = text_width(event.place + heart, 13)
+    text = event.place if whole <= room else event.place.replace(" · ", "\n")
+    lines = line_count(text + heart, room, 13)
+    label = _esc(text).replace("\n", "<br>")
     if event.map_url:
         label = (
             f'<a href="{_esc(event.map_url)}" style="color:{_SOFT};'
             f'text-decoration:underline;display:inline-block;padding:2px 0">{label}</a>'
         )
     return (
-        f'<span style="white-space:nowrap">{label}{_esc(heart)}</span>',
-        event.place + heart,
+        _row(f"{label}{_esc(heart)}", 13, 18, _SOFT),
+        min(whole, room),
+        18 * lines + 4,
     )
 
 
@@ -318,8 +330,6 @@ def _notes(event: EmailEvent) -> list[tuple[str, str]]:
     notes = []
     if event.next_date:
         notes.append((f"↪ Next one: {event.next_date}", _SOFT))
-    if event.clash:
-        notes.append((f"⏰ {event.clash}", _PROBLEM))
     return notes
 
 
@@ -365,6 +375,14 @@ def _photo(event: EmailEvent, width: int) -> str:
     )
 
 
+def _photo_sizes(event: EmailEvent, ratio: float) -> tuple[int, int]:
+    """Return the narrowest and widest a photo may be and still read well."""
+
+    if event.same_as:
+        return 96, 150
+    return min(150, round(sqrt(15_000 * ratio))), min(224, round(sqrt(33_000 * ratio)))
+
+
 def _photo_width(
     event: EmailEvent, ratio: float, rows_above: int, need: float, body: str
 ) -> tuple[int, bool]:
@@ -374,8 +392,7 @@ def _photo_width(
     runs underneath at the card's full width.
     """
 
-    small = 96 if event.same_as else round(sqrt(21_500 * ratio))
-    large = 150 if event.same_as else min(224, round(sqrt(33_000 * ratio)))
+    small, large = _photo_sizes(event, ratio)
     top = max(1, int(min(large, _CARD_WIDTH - _GAP - need)))
     best = (float("inf"), top, True)
     for width in range(min(small, top), top + 1, 2):
@@ -398,31 +415,25 @@ def _photo_width(
 
 def _event_html(event: EmailEvent, *, first: bool) -> str:
     title, stray = _title_html(event)
-    when, when_width = _when(event)
-    facts, facts_width = _travel_and_age(event)
-    place, place_text = _place(event)
+    photo_beside = event.photo and event.photo.ratio < _WIDE_PHOTO
+    room = float(_CARD_WIDTH)
+    if event.photo and photo_beside:
+        room -= _GAP + _photo_sizes(event, event.photo.ratio)[0]
+    rows = [part(event, room) for part in (_when, _travel_and_age, _place)]
     notes = _notes(event)
     body, body_text = _body(event)
     head = f'{title}<div style="line-height:22px">{stray}</div>' if stray else title
-    beside = (
-        when
-        + (_row(facts, 13, 18, _SOFT) if facts else "")
-        + _row(place, 13, 18, _SOFT)
-        + "".join(_row(_esc(text), 13, 18, color, bold=True) for text, color in notes)
+    beside = "".join(markup for markup, _, _ in rows) + "".join(
+        _row(_esc(text), 13, 18, color, bold=True) for text, color in notes
     )
     inner = head + beside + body
-    if event.photo and event.photo.ratio >= _WIDE_PHOTO:
-        photo = _photo(event, _CARD_WIDTH)
-        inner = f'{head}<div style="padding:4px 0 3px">{photo}</div>{beside}{body}'
-    elif event.photo:
-        rows_above = 58 + 18 * (len(notes) + bool(facts))
+    if event.photo and photo_beside:
         need = 3 + max(
-            when_width,
-            facts_width,
-            text_width(place_text, 13),
+            *(width for _, width, _ in rows),
             *(text_width(text, 13, bold=True) for text, _ in notes),
-            *(text_width(word, 14) for word in body_text.split(" ")),
+            *(text_width(word, 14) for word in re.split(r"[ \n]", body_text)),
         )
+        rows_above = sum(height for *_, height in rows) + 18 * len(notes) + 2
         width, fits = _photo_width(
             event, event.photo.ratio, rows_above, need, body_text
         )
@@ -440,6 +451,9 @@ def _event_html(event: EmailEvent, *, first: bool) -> str:
                 f'style="width:{width}px;float:right;margin:4px 0 0 {_GAP}px">'
                 f"<tr><td>{photo}</td></tr></table>{beside}{body}"
             )
+    elif event.photo:
+        photo = _photo(event, _CARD_WIDTH)
+        inner = f'{head}<div style="padding:4px 0 3px">{photo}</div>{beside}{body}'
     rule = "" if first else "border-top:2px dotted #a396bd"
     return (
         f'<table {_TABLE} width="100%" style="{rule}"><tr><td valign="top" '
@@ -469,7 +483,6 @@ def _day_html(
 
 
 def _favorite_html(event: EmailEvent) -> str:
-    done = _row("✓ On calendar", 13, 18, _OFF, bold=True) if event.on_calendar else ""
     photo = (
         '<td width="112" align="right" valign="middle" style="width:112px;'
         f'padding:7px 8px">{_photo(event, 104)}</td>'
@@ -484,7 +497,7 @@ def _favorite_html(event: EmailEvent) -> str:
         f'<a href="{_esc(event.details_url)}" style="display:block;'
         f'text-decoration:none">{_row(_esc(event.title), 18, 24, _LINK, bold=True)}'
         f"{_row(f'{event.day:%A} {_esc(event.time)}', 14, 20, _INK, bold=True)}</a>"
-        f"{done}</td>{photo}</tr></table>"
+        f"</td>{photo}</tr></table>"
     )
 
 
@@ -526,12 +539,13 @@ def _coming_html(event: ComingEvent) -> str:
     chip = f"&nbsp; {_chip(f'{_HEART} Favorite', _FAVORITE)}" if event.favorite else ""
     near = f"&nbsp;{_HEART}" if event.near and not event.favorite else ""
     return (
-        '<tr><td width="24" valign="top" style="width:24px;font-size:15px;'
+        '<tr><td width="27" valign="top" style="width:27px;font-size:15px;'
         f'line-height:19px;padding:4px 0">{event.icon}</td><td valign="top" '
         f'style="font-size:13px;line-height:18px;color:{_SOFT};padding:4px 0">'
         f'<a href="{_esc(event.details_url)}" style="display:block;color:{_SOFT};'
         f'text-decoration:none">{_row(_esc(event.title) + chip, 14, 19, _LINK, bold=True)}'
-        f'<b style="color:{_INK}">{_esc(event.when)}</b> · {_esc(event.place)}{near}'
+        f'<b style="color:{_INK}">{_esc(event.when)}</b> · '
+        f'<span style="display:inline-block">{_esc(event.place)}{near}</span>'
         "</a></td></tr>"
     )
 
@@ -615,7 +629,7 @@ def render_html(email: WeeklyEmail) -> str:
         f'font-family:Roboto,Arial,sans-serif;color:{_INK}">{preheader}'
         f'<table {_TABLE} width="100%" bgcolor="#ffffff"><tr><td align="center">'
         f'<table {_TABLE} width="100%" style="max-width:600px;text-align:left"><tr>'
-        f'<td style="padding:8px 10px 0">{_heading_html(email)}{days}'
+        f'<td style="padding:8px 0 0">{_heading_html(email)}{days}'
         f"{_next_week_html(email)}{later}"
         '<div style="padding:12px 2px 20px;font-size:12px;line-height:18px;'
         f'color:{_SOFT}">{credit}</div></td></tr></table></td></tr></table>'

@@ -88,7 +88,7 @@
           "calendar_duration_minutes": "Fallback event duration (minutes)",
           "scan_interval_seconds": "Automatic refresh interval (seconds)",
           "longest_walk_minutes": "Longest walk (minutes)",
-          "extra_favorites": "Extra favorites"
+          "extra_favorites": "Favorites"
         },
         "data_description": {
           "filter_mode": "Strict accepts the strongest matches from age ranges, library categories, or event wording. Recommended also accepts inclusive wording, possible matches, and early-childhood events with a years-only upper limit, such as “ages 6 and under.” These rules help select events; they do not establish eligibility.",
@@ -96,7 +96,7 @@
           "calendar_duration_minutes": "When an event has no parsed end time, calendar entries and Google Calendar links use this duration. Default: 60 minutes. This supplies an end time for the calendar; it does not establish the event’s actual duration.",
           "scan_interval_seconds": "Home Assistant fetches feeds every 21600 seconds (6 hours) by default. Refresh events and the digest action can request a fetch sooner. Subscription requests use cached events, and the subscribing app decides when to check again.",
           "longest_walk_minutes": "The weekly email shows the walk to branches this close and the drive to others. It needs the travel estimates under Route distances. Default: 30.",
-          "extra_favorites": "Names of programs or branches to mark as favorites in the weekly email. A program found twice in the past year on the calendar given to the digest action becomes a favorite without being listed."
+          "extra_favorites": "Names of programs or branches to mark as favorites in the weekly email."
         }
       },
       "webcal": {
@@ -154,7 +154,7 @@
         },
         "calendar": {
           "name": "Household calendar",
-          "description": "Calendar used to mark days off, events already on it, conflicts and past visits. The digest contains the names of conflicting entries."
+          "description": "Calendar on which the days_off rules find weekdays off. The digest uses nothing else from it."
         },
         "weather": {
           "name": "Weather",
@@ -162,11 +162,11 @@
         },
         "days_off": {
           "name": "Days off",
-          "description": "List of rules that find weekdays off on the household calendar. Each has a match (a regular expression tested on the entry title) and a label or a person, and can set all_day to true to ignore timed entries."
+          "description": "List of rules that find weekdays off on the household calendar. Each has a match (a regular expression tested on the entry title) and the label the digest shows."
         },
         "programs": {
           "name": "Programs",
-          "description": "List of cards for recurring programs. Each has a title and can set text, needs, photo, ends, park, park_from and visits. The Status sensor then lists carded programs that stopped and regular programs without a card."
+          "description": "List of cards for recurring programs. Each has a title and can set text, needs, photo, ends, park and park_from. The Status sensor then lists carded programs that stopped and regular programs without a card."
         }
       }
     }

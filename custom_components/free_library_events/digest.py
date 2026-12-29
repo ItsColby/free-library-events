@@ -15,7 +15,6 @@ from .email_render import (
     EmailEvent,
     EmailPhoto,
     WeeklyEmail,
-    fits_heading,
     render_html,
     render_plain_text,
     short_date,
@@ -30,16 +29,7 @@ from .event_links import (
     event_location_note,
     google_calendar_url,
 )
-from .household import (
-    CalendarEntry,
-    Household,
-    assumed_end,
-    clash,
-    join_days_off,
-    on_calendar,
-    past_visits,
-    week_days_off,
-)
+from .household import Household, week_days_off
 from .matching import matching_fit, stated_ages
 from .model import (
     MINOR_SOURCE_CATEGORIES,
@@ -66,8 +56,6 @@ from .programs import (
 
 MAX_DIGEST_HTML_BYTES = 80_000
 _MAIN_POINTS_CHARS = 350
-_FAVORITE_VISITS = 2
-_CLASH_CHARS = 24
 _KINDS = (
     ("🎵", r"music|concert"),
     ("📖", r"story ?times?|story ?hour"),
@@ -188,13 +176,6 @@ def _dated(day: date) -> str:
     return f"{day:%a}, {short_date(day)}" if day.weekday() >= 5 else short_date(day)
 
 
-def _conflict_label(entry: CalendarEntry) -> str:
-    """Name a calendar entry and its start, without the place it is at."""
-
-    name = re.split(r"\s+(?:at|@)\s+", entry.summary)[0]
-    return f"{bounded_text(name, _CLASH_CHARS)} at {format_time(entry.start.time())}"
-
-
 def _icon(event: Event) -> str:
     if is_exhibit(event):
         return "🖼️"
@@ -257,41 +238,21 @@ class _Composer:
         settings: EmailSettings,
         facts: EmailFacts,
         events: Sequence[Event],
-        today: date,
     ) -> None:
         self.settings = settings
         self.facts = facts
-        self.today = today
         self.dates = program_dates(events)
         self._favorite_keys = {title_key(name) for name in settings.extra_favorites}
         self._favorite_places = {
             name.casefold().removesuffix(" library")
             for name in settings.extra_favorites
         }
-        self._visits: dict[str, int] = {}
 
     def card(self, event: Event) -> ProgramCard | None:
         return next((card for card in self.facts.cards if card.fits(event)), None)
 
-    def visits(self, event: Event) -> int:
-        key = title_key(event.title)
-        if key not in self._visits:
-            known = [
-                day
-                for card in self.facts.cards
-                if card.names(event.title)
-                for day in card.visits
-            ]
-            self._visits[key] = past_visits(
-                event.title, self.facts.household.entries, known, self.today
-            )
-        return self._visits[key]
-
     def favorite(self, event: Event) -> bool:
-        return (
-            title_key(event.title) in self._favorite_keys
-            or self.visits(event) >= _FAVORITE_VISITS
-        )
+        return title_key(event.title) in self._favorite_keys
 
     def near(self, event: Event) -> bool:
         name = event.branch.name.casefold().removesuffix(" library")
@@ -349,14 +310,6 @@ class _Composer:
         if card and event.end_at is None and (end := card.end_at(event)):
             event = replace(event, end_at=end)
         exhibit = is_exhibit(event)
-        entries = self.facts.household.entries
-        end = assumed_end(event, self.settings.duration_minutes)
-        entry = None if exhibit else on_calendar(event, end, entries)
-        conflict = (
-            clash(event, end, (e for e in self.facts.household.busy if e != entry))
-            if not (exhibit or inactive)
-            else None
-        )
         through = _THROUGH.search(event.description) if exhibit else None
         first = seen.setdefault((title, event.description), event.event_date)
         text: tuple[str, ...] = (card.text,) if card and card.text else ()
@@ -387,14 +340,11 @@ class _Composer:
             status=status,
             closed=closed,
             favorite=self.favorite(event),
-            visits=self.visits(event),
             near=self.near(event),
             calendar_url=google_calendar_url(
                 event, self.settings.duration_minutes, compact=compact
             ),
-            on_calendar=entry is not None,
             next_date=self.next_date(event),
-            clash=_conflict_label(conflict) if conflict else "",
             photo=self.facts.photos.get(event.image_url),
         )
 
@@ -471,22 +421,12 @@ def _look_ahead(
         seen.add(key)
     return _Ahead(
         tuple(next_week),
-        tuple((day, days_off[day].tag, tuple(rows)) for day, rows in off.items()),
+        tuple(
+            (day, ", ".join(days_off[day]), tuple(rows)) for day, rows in off.items()
+        ),
         regulars,
         tuple(later),
     )
-
-
-def _packed(phrases: Sequence[str]) -> tuple[str, ...]:
-    """Put the days off on as few heading lines as fit without wrapping."""
-
-    lines: list[list[str]] = []
-    for phrase in phrases:
-        if lines and fits_heading(join_days_off([*lines[-1], phrase])):
-            lines[-1].append(phrase)
-        else:
-            lines.append([phrase])
-    return tuple(join_days_off(line) for line in lines)
 
 
 def _preheader(
@@ -531,7 +471,7 @@ def build_digest(
 
     week_start, week_end = digest_week_bounds(reference_date)
     household = facts.household
-    composer = _Composer(settings, facts, events, reference_date)
+    composer = _Composer(settings, facts, events)
     upcoming = sorted(
         (
             event
@@ -561,8 +501,6 @@ def build_digest(
         None,
     )
     ahead = _look_ahead(composer, upcoming, included, week_end)
-    phrases = week_days_off(household.days_off, week_start)
-    days_off_lines = _packed(phrases)
     week_days = {event.event_date for event in included}
 
     def compose(*, compact: bool) -> tuple[WeeklyEmail, str]:
@@ -575,14 +513,14 @@ def build_digest(
             events=tuple(shown),
             days={
                 day: DayHeading(
-                    household.days_off[day].tag if day in household.days_off else "",
+                    ", ".join(household.days_off.get(day, ())),
                     f"{forecast[0]} {forecast[1]:.0f}°".strip()
                     if (forecast := household.forecast.get(day))
                     else "",
                 )
                 for day in week_days
             },
-            days_off=days_off_lines,
+            days_off=week_days_off(household.days_off, week_start),
             calendar_failed=household.calendar_failed,
             listings_failed=bool(source_errors or source_warnings),
             next_weekend=_dated(outing.event_date) if outing and not weekend else "",

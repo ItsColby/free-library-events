@@ -112,9 +112,7 @@ _DAY_OFF_SCHEMA = probatio.Schema(
         probatio.Required("match"): probatio.All(
             cv.is_regex, lambda pattern: pattern.pattern
         ),
-        probatio.Optional("person", default=""): cv.string,
-        probatio.Optional("label", default=""): cv.string,
-        probatio.Optional("all_day", default=False): cv.boolean,
+        probatio.Required("label"): cv.string,
     }
 )
 _PROGRAM_SCHEMA = probatio.Schema(
@@ -128,9 +126,6 @@ _PROGRAM_SCHEMA = probatio.Schema(
         probatio.Optional("ends"): cv.time,
         probatio.Optional("park", default=""): cv.string,
         probatio.Optional("park_from"): probatio.Coerce(float),
-        probatio.Optional("visits", default=[]): probatio.All(
-            cv.ensure_list, [cv.date]
-        ),
     }
 )
 RENDER_DIGEST_SCHEMA = probatio.Schema(
@@ -320,7 +315,6 @@ def _program_cards(programs: Sequence[Mapping[str, Any]]) -> tuple[ProgramCard, 
             **{
                 **program,
                 "needs": tuple(program["needs"]),
-                "visits": tuple(program["visits"]),
             }
         )
         for program in programs

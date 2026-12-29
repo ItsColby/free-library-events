@@ -25,7 +25,7 @@ Use **Configure > Matching, timing and email** for these options. Changes to mat
 | **Fallback event duration (minutes)** | `60` | Whole number from 15–240. Supplies a calendar end time only when no end time was recognized in the feed. |
 | **Automatic refresh interval (seconds)** | `21600` (6 hours) | Whole number from 900–86400, equivalent to 15 minutes to 24 hours. |
 | **Longest walk (minutes)** | `30` | Whole number from 0–180. The digest shows the walk to branches this close and the drive to others. Needs digest estimates. |
-| **Extra favorites** | None | Program or branch names to mark as favorites in the digest. A program found twice in the past year on the [household calendar](#add-your-calendar-and-forecast) becomes one by itself. |
+| **Favorites** | None | Program or branch names to mark as favorites in the digest. |
 
 Matching runs locally against the age on each event date, so birthdays need no profile update. Published age ranges take precedence.
 
@@ -85,9 +85,9 @@ With `force_refresh: false`, the action requires a cached snapshot. Check its `m
 
 ### Add your calendar and forecast
 
-Pass `calendar` and `weather` entities to fit the digest to the household. The calendar marks events already on it, timed entries that overlap an event, past visits and favorites. The digest shows the titles of overlapping entries to every recipient. The forecast appears beside each day it covers.
+Pass `calendar` and `weather` entities to fit the digest to the household. The calendar marks weekdays off, and the digest uses nothing else from it. The forecast appears beside each day it covers.
 
-`days_off` lists rules that find weekdays off on that calendar. Each `match` is a case-insensitive regular expression tested on the entry title. Give a `person` for one person's day off or a `label` for everyone's, and set `all_day: true` to ignore timed entries.
+`days_off` lists rules that find weekdays off on that calendar. Each `match` is a case-insensitive regular expression tested on the entry title, and `label` is what the digest shows. Without rules, the calendar is not read.
 
 ```yaml
 calendar: calendar.household
@@ -95,9 +95,6 @@ weather: weather.outside
 days_off:
   - match: daycare closed
     label: No daycare
-  - match: ^alex pto$
-    person: Alex
-    all_day: true
 ```
 
 If the calendar can't be read, the digest says that days off are not shown, and `metadata.calendar_available` is `false`. A missing forecast is left out. Both failures write a warning to the log.
@@ -113,8 +110,6 @@ programs:
     needs:
       - playtime
     ends: "11:30"
-    visits:
-      - "2026-05-30"
 ```
 
 | Field | Meaning |
@@ -124,7 +119,6 @@ programs:
 | `needs`, `photo` | Phrases the listing must still contain, and part of its image URL. If either no longer matches, the digest returns to the library's own words. Give at least one, or the card also covers a changed program. |
 | `ends` | The usual end time, in quotes, for a listing without one. Ignored on a date that starts later. |
 | `park`, `park_from` | Where the program meets in warm weather, and the forecast high from which it does. |
-| `visits` | Past visits that aren't on the calendar. |
 
 Each render that receives `programs` also compares them with every listed event. The [Status sensor](#check-coverage-and-recover) then lists carded programs missing from every listing for four weeks in `stopped_programs`, and programs suited to the person's age with at least three listed dates and no card in `new_programs`. A render with failed or incomplete listings leaves both lists alone, unless only the library's item limit on later dates makes them incomplete. After you edit the cards, run the action once with them to update both lists.
 
@@ -241,6 +235,6 @@ For direct subscription troubleshooting, HTTP `404` means the token does not mat
 
 ## Privacy and removal
 
-The display name and birth date stay in Home Assistant configuration and are not sent to the library. Feed requests reveal selected branches and age categories to the library, together with ordinary network request information. The configured Home Assistant location is used locally to rank branches by distance. It is not sent to the library. [Optional route lookups](#adjust-your-profile-and-matching) send your home coordinates to openrouteservice. Rendered digests contain the person's name, and with a [household calendar](#add-your-calendar-and-forecast) its days off and overlapping entries, so notification recipients and retained automation traces may receive that information. See [subscription security](#subscribe-from-another-calendar-app) for what its URL exposes.
+The display name and birth date stay in Home Assistant configuration and are not sent to the library. Feed requests reveal selected branches and age categories to the library, together with ordinary network request information. The configured Home Assistant location is used locally to rank branches by distance. It is not sent to the library. [Optional route lookups](#adjust-your-profile-and-matching) send your home coordinates to openrouteservice. Rendered digests contain the person's name, and with a [household calendar](#add-your-calendar-and-forecast) its matching days off, so notification recipients and retained automation traces may receive that information. See [subscription security](#subscribe-from-another-calendar-app) for what its URL exposes.
 
 Removing the integration deletes what it stored about programs and photo shapes. Delivered email, calendar copies, Home Assistant backups, and retained history or traces survive uninstall. [Temporary image cleanup](#include-inline-event-images) can still be pending. To clean up image leftovers manually, remove only this integration's `.free_library_events_email` directory in the media directory it used and its fallback directory under `www`, if present.
